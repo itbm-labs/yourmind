@@ -1,0 +1,94 @@
+import React, { useRef } from 'react';
+import type { LayoutResult } from '../state/layoutEngine';
+import type { CameraState } from './Canvas';
+
+interface MinimapProps {
+  layoutResult: LayoutResult;
+  camera: CameraState;
+  viewportWidth: number;
+  viewportHeight: number;
+  sidebarOpen: boolean;
+  onPanToWorld: (worldX: number, worldY: number) => void;
+}
+
+export const Minimap: React.FC<MinimapProps> = ({
+  layoutResult,
+  camera,
+  viewportWidth,
+  viewportHeight,
+  sidebarOpen,
+  onPanToWorld,
+}) => {
+  const svgRef = useRef<SVGSVGElement | null>(null);
+  const draggingRef = useRef(false);
+
+  const pad = 120;
+  const minX = layoutResult.bounds.minX - pad;
+  const minY = layoutResult.bounds.minY - pad;
+  const width = Math.max(300, layoutResult.bounds.width + pad * 2);
+  const height = Math.max(200, layoutResult.bounds.height + pad * 2);
+
+  // Current viewport box in world coordinates
+  const vpLeft = -camera.x / camera.zoom;
+  const vpTop = -camera.y / camera.zoom;
+  const vpW = viewportWidth / camera.zoom;
+  const vpH = viewportHeight / camera.zoom;
+
+  const panFromClient = (clientX: number, clientY: number) => {
+    const svg = svgRef.current;
+    if (!svg) return;
+    const rect = svg.getBoundingClientRect();
+    const rx = (clientX - rect.left) / rect.width;
+    const ry = (clientY - rect.top) / rect.height;
+    const worldX = minX + rx * width;
+    const worldY = minY + ry * height;
+    onPanToWorld(worldX, worldY);
+  };
+
+  return (
+    <div className={`minimap-card floating-chrome ${sidebarOpen ? 'with-sidebar' : ''}`}>
+      <svg
+        ref={svgRef}
+        className="minimap-svg"
+        viewBox={`${minX} ${minY} ${width} ${height}`}
+        preserveAspectRatio="xMidYMid meet"
+        onMouseDown={(e) => {
+          draggingRef.current = true;
+          panFromClient(e.clientX, e.clientY);
+        }}
+        onMouseMove={(e) => {
+          if (draggingRef.current) panFromClient(e.clientX, e.clientY);
+        }}
+        onMouseUp={() => {
+          draggingRef.current = false;
+        }}
+        onMouseLeave={() => {
+          draggingRef.current = false;
+        }}
+      >
+        {layoutResult.nodes.map((n) => (
+          <rect
+            key={n.id}
+            x={n.x}
+            y={n.y}
+            width={n.w}
+            height={n.h}
+            rx={n.depth === 1 ? n.h / 2 : 6}
+            fill={n.color}
+            opacity={n.depth <= 1 ? 0.92 : 0.6}
+          />
+        ))}
+        <rect
+          x={vpLeft}
+          y={vpTop}
+          width={vpW}
+          height={vpH}
+          rx={12}
+          fill="rgba(13, 138, 120, 0.08)"
+          stroke="var(--accent)"
+          strokeWidth={Math.max(4, width * 0.008)}
+        />
+      </svg>
+    </div>
+  );
+};

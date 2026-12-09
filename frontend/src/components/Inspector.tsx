@@ -1,0 +1,429 @@
+import React, { useState } from 'react';
+import {
+  Check,
+  Copy,
+  Focus,
+  FoldVertical,
+  Palette,
+  Trash2,
+  X,
+} from 'lucide-react';
+import type {
+  CanvasBackground,
+  FontFamily,
+  LayoutType,
+  LineStyle,
+  MapSettings,
+  MindMap,
+  MindNode,
+  NodeShape,
+  ThemeId,
+} from '../types/mindmap';
+import { COLOR_THEMES, DEFAULT_CUSTOM_PALETTE, getActivePalette } from '../state/themes';
+import { countNodes } from '../state/treeOps';
+import { LAYOUT_OPTIONS, LayoutIconSvg } from './TopBar';
+
+interface InspectorProps {
+  map: MindMap;
+  mapPath: string;
+  selectedNode: MindNode | null;
+  selectedDepth: number;
+  isDark: boolean;
+  focusNodeId: string | null;
+  onUpdateNode: (patch: Partial<MindNode>) => void;
+  onUpdateSettings: (patch: Partial<MapSettings>) => void;
+  onFocusNode: (id: string | null) => void;
+  onToggleCollapse: (id: string) => void;
+  onDuplicateNode: (id: string) => void;
+  onDeleteNode: (id: string) => void;
+  onClose: () => void;
+}
+
+const SHAPES: Array<{ id: NodeShape; label: string }> = [
+  { id: 'auto', label: 'Auto' },
+  { id: 'pill', label: 'Pill' },
+  { id: 'round', label: 'Round' },
+  { id: 'box', label: 'Box' },
+  { id: 'text', label: 'Text' },
+];
+
+const LINES: Array<{ id: LineStyle; label: string }> = [
+  { id: 'curved', label: 'Curved' },
+  { id: 'elbow', label: 'Elbow' },
+  { id: 'straight', label: 'Straight' },
+];
+
+const FONTS: Array<{ id: FontFamily; label: string }> = [
+  { id: 'inter', label: 'Inter' },
+  { id: 'serif', label: 'Serif' },
+  { id: 'mono', label: 'Mono' },
+];
+
+const BACKGROUNDS: Array<{ id: CanvasBackground; label: string }> = [
+  { id: 'dots', label: 'Dots' },
+  { id: 'grid', label: 'Grid' },
+  { id: 'plain', label: 'Plain' },
+];
+
+export const Inspector: React.FC<InspectorProps> = ({
+  map,
+  mapPath,
+  selectedNode,
+  selectedDepth,
+  isDark,
+  focusNodeId,
+  onUpdateNode,
+  onUpdateSettings,
+  onFocusNode,
+  onToggleCollapse,
+  onDuplicateNode,
+  onDeleteNode,
+  onClose,
+}) => {
+  const [tab, setTab] = useState<'node' | 'map'>('node');
+  const [editingCustomPalette, setEditingCustomPalette] = useState(
+    map.settings.theme === 'custom',
+  );
+
+  const activePalette = getActivePalette(map.settings, isDark);
+  const customColors =
+    map.settings.customPalette && map.settings.customPalette.length >= 8
+      ? map.settings.customPalette
+      : DEFAULT_CUSTOM_PALETTE;
+
+  const isRoot = selectedNode?.id === map.root.id;
+  const currentShape: NodeShape = (selectedNode?.shape as NodeShape) || 'auto';
+
+  const handleSelectTheme = (id: ThemeId) => {
+    if (id === 'custom') {
+      setEditingCustomPalette(true);
+      onUpdateSettings({
+        theme: 'custom',
+        customPalette: [...customColors],
+      });
+    } else {
+      setEditingCustomPalette(false);
+      onUpdateSettings({ theme: id });
+    }
+  };
+
+  const handleCustomColorChange = (index: number, hex: string) => {
+    const next = [...customColors];
+    next[index] = hex;
+    onUpdateSettings({
+      theme: 'custom',
+      customPalette: next,
+    });
+  };
+
+  return (
+    <aside className="inspector floating-chrome" aria-label="Style and map inspector">
+      <div className="inspector-header">
+        <div className="segmented">
+          <button
+            id="tab-inspector-node"
+            className={`segmented-btn ${tab === 'node' ? 'active' : ''}`}
+            onClick={() => setTab('node')}
+          >
+            Node
+          </button>
+          <button
+            id="tab-inspector-map"
+            className={`segmented-btn ${tab === 'map' ? 'active' : ''}`}
+            onClick={() => setTab('map')}
+          >
+            Map
+          </button>
+        </div>
+        <button className="icon-btn" title="Close inspector (Ctrl+I)" onClick={onClose}>
+          <X size={15} />
+        </button>
+      </div>
+
+      <div className="inspector-body">
+        {tab === 'node' && selectedNode ? (
+          <>
+            {/* Branch Colour */}
+            <div className="inspector-section">
+              <span className="section-label">Colour</span>
+              <div className="swatch-grid">
+                <button
+                  className={`swatch-btn swatch-auto ${!selectedNode.color ? 'active' : ''}`}
+                  title="Auto (inherit from theme or parent branch)"
+                  onClick={() => onUpdateNode({ color: '' })}
+                >
+                  {!selectedNode.color && <Check size={13} />}
+                </button>
+                {activePalette.map((hex) => (
+                  <button
+                    key={hex}
+                    className={`swatch-btn ${selectedNode.color === hex ? 'active' : ''}`}
+                    style={{ backgroundColor: hex }}
+                    title={hex}
+                    onClick={() => onUpdateNode({ color: hex })}
+                  />
+                ))}
+                <label className="swatch-custom-wrap" title="Pick custom colour">
+                  <input
+                    type="color"
+                    className="swatch-custom-input"
+                    value={selectedNode.color || activePalette[0]}
+                    onChange={(e) => onUpdateNode({ color: e.target.value })}
+                  />
+                </label>
+              </div>
+              <p className="section-hint">
+                Applies to this branch. Children inherit it unless they set their own.
+              </p>
+            </div>
+
+            {/* Shape */}
+            <div className="inspector-section">
+              <span className="section-label">Shape</span>
+              <div className="segmented">
+                {SHAPES.map((s) => (
+                  <button
+                    key={s.id}
+                    className={`segmented-btn ${currentShape === s.id ? 'active' : ''}`}
+                    style={{ fontSize: 11.5 }}
+                    onClick={() => onUpdateNode({ shape: s.id })}
+                  >
+                    {s.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Branch Side (Depth-1 in Mind map layout) */}
+            {map.settings.layout === 'mindmap' && selectedDepth === 1 && (
+              <div className="inspector-section">
+                <span className="section-label">Branch side</span>
+                <div className="segmented">
+                  <button
+                    className={`segmented-btn ${selectedNode.side === 'left' ? 'active' : ''}`}
+                    onClick={() => onUpdateNode({ side: 'left' })}
+                  >
+                    Left side
+                  </button>
+                  <button
+                    className={`segmented-btn ${selectedNode.side !== 'left' ? 'active' : ''}`}
+                    onClick={() => onUpdateNode({ side: 'right' })}
+                  >
+                    Right side
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Quick Branch Actions */}
+            <div className="inspector-section">
+              <span className="section-label">Branch actions</span>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <button
+                  className="btn-secondary"
+                  style={{ justifyContent: 'flex-start' }}
+                  onClick={() =>
+                    onFocusNode(focusNodeId === selectedNode.id ? null : selectedNode.id)
+                  }
+                >
+                  <Focus size={14} />
+                  <span>
+                    {focusNodeId === selectedNode.id ? 'Exit focus mode' : 'Focus this branch'}
+                  </span>
+                </button>
+
+                {(selectedNode.children?.length ?? 0) > 0 && (
+                  <button
+                    className="btn-secondary"
+                    style={{ justifyContent: 'flex-start' }}
+                    onClick={() => onToggleCollapse(selectedNode.id)}
+                  >
+                    <FoldVertical size={14} />
+                    <span>
+                      {selectedNode.collapsed ? 'Expand children' : 'Collapse children'}
+                    </span>
+                  </button>
+                )}
+
+                {!isRoot && (
+                  <>
+                    <button
+                      className="btn-secondary"
+                      style={{ justifyContent: 'flex-start' }}
+                      onClick={() => onDuplicateNode(selectedNode.id)}
+                    >
+                      <Copy size={14} />
+                      <span>Duplicate branch</span>
+                    </button>
+
+                    <button
+                      className="btn-danger"
+                      style={{ justifyContent: 'flex-start' }}
+                      onClick={() => onDeleteNode(selectedNode.id)}
+                    >
+                      <Trash2 size={14} />
+                      <span>Delete branch</span>
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+          </>
+        ) : (
+          <>
+            {/* Layouts */}
+            <div className="inspector-section">
+              <span className="section-label">Layout</span>
+              <div className="layout-grid">
+                {LAYOUT_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    className={`layout-card ${map.settings.layout === opt.id ? 'active' : ''}`}
+                    title={opt.label}
+                    onClick={() => onUpdateSettings({ layout: opt.id as LayoutType })}
+                  >
+                    <LayoutIconSvg layout={opt.id} size={18} />
+                    <span>{opt.shortLabel}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Line Style */}
+            <div className="inspector-section">
+              <span className="section-label">Lines</span>
+              <div className="segmented">
+                {LINES.map((l) => (
+                  <button
+                    key={l.id}
+                    className={`segmented-btn ${map.settings.lineStyle === l.id ? 'active' : ''}`}
+                    onClick={() => onUpdateSettings({ lineStyle: l.id })}
+                  >
+                    {l.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Colour Themes */}
+            <div className="inspector-section">
+              <span className="section-label">Colour theme</span>
+              <div className="theme-grid">
+                {COLOR_THEMES.map((theme) => {
+                  const preview = isDark ? theme.dark : theme.light;
+                  return (
+                    <button
+                      key={theme.id}
+                      className={`theme-card ${map.settings.theme === theme.id ? 'active' : ''}`}
+                      onClick={() => handleSelectTheme(theme.id)}
+                    >
+                      <span className="theme-dots">
+                        {preview.slice(0, 4).map((hex, idx) => (
+                          <span
+                            key={idx}
+                            className="theme-dot"
+                            style={{ backgroundColor: hex }}
+                          />
+                        ))}
+                      </span>
+                      <span>{theme.name}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <button
+                className="btn-secondary"
+                style={{ width: '100%', height: 32, fontSize: 12.5 }}
+                onClick={() => {
+                  if (!editingCustomPalette) {
+                    handleSelectTheme('custom');
+                  } else {
+                    setEditingCustomPalette(false);
+                  }
+                }}
+              >
+                <Palette size={13.5} />
+                <span>
+                  {editingCustomPalette ? 'Hide custom colours' : 'Edit the eight colours'}
+                </span>
+              </button>
+
+              {editingCustomPalette && (
+                <div className="custom-palette-row">
+                  {customColors.slice(0, 8).map((hex, i) => (
+                    <label key={i} className="custom-palette-cell" title={`Slot ${i + 1}`}>
+                      <input
+                        type="color"
+                        value={hex}
+                        onChange={(e) => handleCustomColorChange(i, e.target.value)}
+                      />
+                      <span>{i === 0 ? 'Root' : `B${i}`}</span>
+                    </label>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Typography */}
+            <div className="inspector-section">
+              <span className="section-label">Font</span>
+              <div className="segmented">
+                {FONTS.map((f) => (
+                  <button
+                    key={f.id}
+                    className={`segmented-btn ${map.settings.font === f.id ? 'active' : ''}`}
+                    onClick={() => onUpdateSettings({ font: f.id })}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Canvas Background */}
+            <div className="inspector-section">
+              <span className="section-label">Background</span>
+              <div className="segmented">
+                {BACKGROUNDS.map((bg) => (
+                  <button
+                    key={bg.id}
+                    className={`segmented-btn ${map.settings.background === bg.id ? 'active' : ''}`}
+                    onClick={() => onUpdateSettings({ background: bg.id })}
+                  >
+                    {bg.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Local File Metadata */}
+            <div className="inspector-section">
+              <span className="section-label">Local file</span>
+              <div className="meta-list">
+                <div className="meta-row">
+                  <span className="meta-key">Ideas</span>
+                  <span className="meta-val">{countNodes(map.root)}</span>
+                </div>
+                <div className="meta-row">
+                  <span className="meta-key">Vault path</span>
+                  <span className="meta-val" title={mapPath} style={{ fontFamily: 'var(--font-mono)', fontSize: 11 }}>
+                    {mapPath}
+                  </span>
+                </div>
+                {map.updatedAt && (
+                  <div className="meta-row">
+                    <span className="meta-key">Saved</span>
+                    <span className="meta-val">
+                      {new Date(map.updatedAt).toLocaleString()}
+                    </span>
+                  </div>
+                )}
+              </div>
+            </div>
+          </>
+        )}
+      </div>
+    </aside>
+  );
+};

@@ -1,0 +1,93 @@
+import React from 'react';
+import { X } from 'lucide-react';
+
+interface ShortcutsModalProps {
+  onClose: () => void;
+}
+
+const GROUPS = [
+  {
+    title: 'Creating & editing',
+    items: [
+      { label: 'Add child node (or chain child whilst typing)', keys: ['Tab'] },
+      { label: 'Add sibling below (or chain sibling whilst typing)', keys: ['Return'] },
+      { label: 'Add sibling above', keys: ['Shift', 'Return'] },
+      { label: 'New line whilst typing inside a node', keys: ['Shift', 'Return'] },
+      { label: 'Edit selected node', keys: ['F2'] },
+      { label: 'Finish editing / discard empty node', keys: ['Esc'] },
+      { label: 'Duplicate branch', keys: ['Ctrl', 'D'] },
+      { label: 'Delete selected branch', keys: ['Del'] },
+    ],
+  },
+  {
+    title: 'Navigation & structure',
+    items: [
+      { label: 'Move between neighbours', keys: ['←', '↑', '↓', '→'] },
+      { label: 'Jump to central idea', keys: ['Home'] },
+      { label: 'Collapse or expand branch', keys: ['Space'] },
+      { label: 'Move node up / down among siblings', keys: ['Alt', '↑ / ↓'] },
+      { label: 'Indent / outdent node', keys: ['Alt', '→ / ←'] },
+      { label: 'Undo / Redo', keys: ['Ctrl', 'Z'] },
+    ],
+  },
+  {
+    title: 'Views & canvas',
+    items: [
+      { label: 'Command palette (maps, layouts, themes)', keys: ['Ctrl', 'K'] },
+      { label: 'Find in current map', keys: ['Ctrl', 'F'] },
+      { label: 'Focus selected branch', keys: ['Ctrl', '.'] },
+      { label: 'Toggle vault sidebar', keys: ['Ctrl', 'B'] },
+      { label: 'Toggle outline panel', keys: ['Ctrl', 'Shift', 'O'] },
+      { label: 'Toggle style inspector', keys: ['Ctrl', 'I'] },
+    ],
+  },
+  {
+    title: 'Zoom & files',
+    items: [
+      { label: 'Fit map to screen', keys: ['Ctrl', '0'] },
+      { label: 'Reset zoom to 100%', keys: ['Ctrl', '1'] },
+      { label: 'Zoom in / out', keys: ['Ctrl', '+ / -'] },
+      { label: 'Save immediately to vault', keys: ['Ctrl', 'S'] },
+      { label: 'Export map', keys: ['Ctrl', 'E'] },
+      { label: 'Open shortcuts sheet', keys: ['?'] },
+    ],
+  },
+];
+
+export const ShortcutsModal: React.FC<ShortcutsModalProps> = ({ onClose }) => {
+  return (
+    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="modal-card wide" role="dialog" aria-modal="true" aria-label="Keyboard shortcuts">
+        <div className="modal-header">
+          <h2 className="modal-title">Keyboard Shortcuts</h2>
+          <button className="icon-btn" onClick={onClose} title="Close">
+            <X size={16} />
+          </button>
+        </div>
+
+        <div className="modal-body">
+          <div className="shortcuts-grid">
+            {GROUPS.map((g) => (
+              <div key={g.title} style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <span className="section-label">{g.title}</span>
+                {g.items.map((item) => (
+                  <div key={item.label} className="shortcut-row">
+                    <span>{item.label}</span>
+                    <span className="shortcut-keys">
+                      {item.keys.map((k) => (
+                        <kbd key={k}>{k}</kbd>
+                      ))}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            ))}
+          </div>
+          <p className="section-hint" style={{ marginTop: 4 }}>
+            Tip: On macOS, use <kbd>⌘</kbd> in place of <kbd>Ctrl</kbd>. You can also start typing any character while a node is selected to rename it immediately.
+          </p>
+        </div>
+      </div>
+    </div>
+  );
+};
