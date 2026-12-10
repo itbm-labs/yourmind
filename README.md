@@ -4,6 +4,18 @@ Fast, keyboard-first mind mapping with **Obsidian-style local vaults** — compl
 
 Built as a native desktop application with a **Go** vault backend, **Wails v2** (macOS, Windows, Linux), and a React + TypeScript canvas.
 
+![YourMind — Light Mode Mind Map & Vault Explorer](docs/screenshots/mindmap-light.png)
+
+## Screenshots
+
+| Dark Mode — Right Tree & Map Inspector | Live Outline & Org Chart Layout |
+| :---: | :---: |
+| ![YourMind — Dark Mode Right Tree & Inspector](docs/screenshots/mindmap-dark.png) | ![YourMind — Live Outline & Org Chart](docs/screenshots/outline-orgchart.png) |
+
+| Command Palette (`Ctrl/Cmd + K`) |
+| :---: |
+| ![YourMind — Command Palette](docs/screenshots/command-palette.png) |
+
 ## Highlights
 
 - **Obsidian-style local vaults**: Register any local folder(s) on disk as vaults using the native OS folder chooser and switch between them at any time. Removing a vault never deletes your files.
