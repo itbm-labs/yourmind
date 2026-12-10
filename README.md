@@ -29,7 +29,19 @@ make dev-desktop
 
 # Build native binary (.app / .exe / Linux executable)
 make build-desktop
+
+# Build universal macOS .app and package as a .dmg (macOS only)
+make package-dmg
 ```
+
+## Releases & CI Artefacts (macOS `.dmg`)
+
+The [Build & Release macOS DMG](.github/workflows/macos-dmg.yml) workflow runs Go and frontend checks and builds a **Universal macOS `.dmg`** (Apple Silicon + Intel) together with a `.sha256` checksum:
+
+- **Pushes to `main` (and pull requests):** uploads the `.dmg` and `.sha256` directly as GitHub Actions CI artefacts without publishing a release.
+- **Version tags (`v*`, e.g. `git tag v0.1.0 && git push origin v0.1.0`):** uploads the CI artefacts and publishes a GitHub Release with the `.dmg` and `.sha256` attached (tags containing `-`, such as `v0.1.0-beta.1`, are marked as pre-releases).
+
+> **macOS Gatekeeper note:** CI builds are ad-hoc signed rather than Apple notarised. On first launch, right-click **YourMind.app** → **Open** (or run `xattr -cr /Applications/YourMind.app`).
 
 ## Development & Tests
 
