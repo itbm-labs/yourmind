@@ -5,10 +5,13 @@ import (
 	"io/fs"
 )
 
-// Assets embeds the built Vite production output for both the Wails desktop app
-// and the standalone Go local web server.
+// Assets embeds the built Vite production output for the Wails desktop app.
 //
-//go:embed all:dist
+// The wildcard matches frontend/dist (when built) as well as the tracked sibling
+// file dist.keep so `go vet ./...` and `go test ./...` succeed on a clean checkout
+// without keeping tracked files inside the generated frontend/dist directory.
+//
+//go:embed all:dist*
 var Assets embed.FS
 
 // DistFS returns a sub-filesystem rooted at frontend/dist (containing index.html).

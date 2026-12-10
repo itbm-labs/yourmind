@@ -1,9 +1,15 @@
 package vault
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/itbm-labs/yourmind/internal/config"
 	"github.com/itbm-labs/yourmind/internal/model"
@@ -15,11 +21,14 @@ func newTestService(t *testing.T) *Service {
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}
-	return NewService(store, "web")
+	return NewService(store)
 }
 
 func TestVaultLifecycleAndFolderSaving(t *testing.T) {
 	svc := newTestService(t)
+	if st := svc.GetState(); st.RuntimeMode != "desktop" {
+		t.Fatalf("expected RuntimeMode desktop, got %q", st.RuntimeMode)
+	}
 	vaultDir := filepath.Join(t.TempDir(), "PersonalVault")
 
 	// Register and create new vault with sample maps seeded.
@@ -126,7 +135,7 @@ func TestVaultLifecycleAndFolderSaving(t *testing.T) {
 	}
 }
 
-func TestPathTraversalProtection(t *testing.T) {
+func TestPathTraversalAndDotSegmentRejection(t *testing.T) {
 	svc := newTestService(t)
 	vaultDir := filepath.Join(t.TempDir(), "SafeVault")
 	v, err := svc.AddVault(vaultDir, "Safe", true, false)
@@ -134,20 +143,1007 @@ func TestPathTraversalProtection(t *testing.T) {
 		t.Fatalf("AddVault: %v", err)
 	}
 
-	// Attempt to move a folder into itself.
-	if _, err := svc.CreateFolder(v.ID, "", "Work"); err != nil {
-		t.Fatalf("CreateFolder: %v", err)
+	// Even when a file with the same base name exists INSIDE the vault, "../secret.ymind.json"
+	// must be explicitly rejected rather than silently clamped to "secret.ymind.json".
+	if _, err := svc.CreateMap(v.ID, "", "secret", nil); err != nil {
+		t.Fatalf("CreateMap secret: %v", err)
 	}
+	outsideFile := filepath.Join(filepath.Dir(vaultDir), "secret.ymind.json")
+	if err := os.WriteFile(outsideFile, []byte(`{"title":"outside"}`), 0o600); err != nil {
+		t.Fatalf("write outside file: %v", err)
+	}
+
+	// Also place hidden dot-folders/files inside the vault.
+	for _, hidden := range []string{".git/config.ymind.json", ".obsidian/app.ymind.json", ".env.ymind.json", "Work/.hidden/a.ymind.json"} {
+		full := filepath.Join(vaultDir, filepath.FromSlash(hidden))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatalf("mkdir hidden: %v", err)
+		}
+		if err := os.WriteFile(full, []byte(`{"title":"hidden"}`), 0o600); err != nil {
+			t.Fatalf("write hidden: %v", err)
+		}
+	}
+
+	badPaths := []string{
+		"../secret.ymind.json",
+		`..\secret.ymind.json`,
+		"Work/../secret.ymind.json",
+		"Work/sub/..",
+		"..",
+		".",
+		"./secret.ymind.json",
+		"/secret.ymind.json",
+		`\secret.ymind.json`,
+		"secret\x00.ymind.json",
+		"Work//secret.ymind.json",
+		".git/config.ymind.json",
+		".obsidian/app.ymind.json",
+		".env.ymind.json",
+		"Work/.hidden/a.ymind.json",
+	}
+
+	sampleDoc := model.MindMap{Title: "T", Root: &model.Node{ID: "root", Text: "T"}}
+	for _, p := range badPaths {
+		if _, err := svc.ReadMap(v.ID, p); err == nil {
+			t.Errorf("ReadMap(%q) should have been rejected", p)
+		}
+		if _, err := svc.SaveMap(v.ID, p, sampleDoc); err == nil {
+			t.Errorf("SaveMap(%q) should have been rejected", p)
+		}
+		if _, err := svc.CreateFolder(v.ID, p, "sub"); err == nil {
+			t.Errorf("CreateFolder(parent=%q) should have been rejected", p)
+		}
+		if _, err := svc.CreateMap(v.ID, p, "Map", nil); err == nil {
+			t.Errorf("CreateMap(folder=%q) should have been rejected", p)
+		}
+		if _, err := svc.RenameEntry(v.ID, p, "NewName"); err == nil {
+			t.Errorf("RenameEntry(%q) should have been rejected", p)
+		}
+		if _, err := svc.MoveEntry(v.ID, p, ""); err == nil {
+			t.Errorf("MoveEntry(src=%q) should have been rejected", p)
+		}
+		if err := svc.DeleteEntry(v.ID, p); err == nil {
+			t.Errorf("DeleteEntry(%q) should have been rejected", p)
+		}
+	}
+
+	// Ensure legitimate in-vault secret.ymind.json survived all rejected DeleteEntry calls.
+	if _, err := svc.ReadMap(v.ID, "secret.ymind.json"); err != nil {
+		t.Fatalf("in-vault secret.ymind.json should still exist: %v", err)
+	}
+}
+
+func TestResolveSafePathRootVault(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX root path '/' test")
+	}
+	got, err := resolveSafePath("/", "nonexistent_ymind_dir/map.ymind.json")
+	if err != nil {
+		t.Fatalf("resolveSafePath('/', ...) failed: %v", err)
+	}
+	want := "/nonexistent_ymind_dir/map.ymind.json"
+	if got != want {
+		t.Fatalf("resolveSafePath('/', ...) = %q, want %q", got, want)
+	}
+	if _, err := resolveSafePath("/", "../etc/passwd"); err == nil {
+		t.Fatalf("expected traversal rejection for root vault")
+	}
+}
+
+func TestSymlinkContainmentAllOperations(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks may require elevated privileges on Windows")
+	}
+	svc := newTestService(t)
+	base := t.TempDir()
+	vaultDir := filepath.Join(base, "Vault")
+	outsideDir := filepath.Join(base, "Outside")
+	if err := os.MkdirAll(outsideDir, 0o755); err != nil {
+		t.Fatalf("mkdir outside: %v", err)
+	}
+
+	outsideMap := filepath.Join(outsideDir, "secret.ymind.json")
+	outsidePayload := []byte(`{"version":1,"title":"Secret","root":{"id":"root","text":"Secret"}}`)
+	if err := os.WriteFile(outsideMap, outsidePayload, 0o600); err != nil {
+		t.Fatalf("write outside map: %v", err)
+	}
+
+	v, err := svc.AddVault(vaultDir, "Vault", true, false)
+	if err != nil {
+		t.Fatalf("AddVault: %v", err)
+	}
+
+	// Create normal folder & map inside vault.
+	if _, err := svc.CreateFolder(v.ID, "", "Inside"); err != nil {
+		t.Fatalf("CreateFolder Inside: %v", err)
+	}
+	insideMap, err := svc.CreateMap(v.ID, "", "Local", nil)
+	if err != nil {
+		t.Fatalf("CreateMap Local: %v", err)
+	}
+
+	// Create symlinks inside vault:
+	// 1. Directory symlink pointing outside
+	if err := os.Symlink(outsideDir, filepath.Join(vaultDir, "escape_dir")); err != nil {
+		t.Fatalf("symlink escape_dir: %v", err)
+	}
+	// 2. Directory symlink masquerading as a .ymind.json file (tests scanDir)
+	if err := os.Symlink(outsideDir, filepath.Join(vaultDir, "evil_dir.ymind.json")); err != nil {
+		t.Fatalf("symlink evil_dir.ymind.json: %v", err)
+	}
+	// 3. File symlink pointing to outside map
+	if err := os.Symlink(outsideMap, filepath.Join(vaultDir, "escape_file.ymind.json")); err != nil {
+		t.Fatalf("symlink escape_file.ymind.json: %v", err)
+	}
+	// 4. Dangling symlink pointing outside
+	danglingTarget := filepath.Join(outsideDir, "dangling_target.ymind.json")
+	if err := os.Symlink(danglingTarget, filepath.Join(vaultDir, "dangling.ymind.json")); err != nil {
+		t.Fatalf("symlink dangling: %v", err)
+	}
+	// 5. Intra-vault symlink pointing to hidden .git folder
+	gitDir := filepath.Join(vaultDir, ".git")
+	if err := os.MkdirAll(gitDir, 0o755); err != nil {
+		t.Fatalf("mkdir .git: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(gitDir, "hidden.ymind.json"), outsidePayload, 0o600); err != nil {
+		t.Fatalf("write .git/hidden: %v", err)
+	}
+	if err := os.Symlink(".git", filepath.Join(vaultDir, "sneaky_git")); err != nil {
+		t.Fatalf("symlink sneaky_git: %v", err)
+	}
+
+	// ListTree must NOT list any of the symlinks.
+	tree, err := svc.ListTree(v.ID)
+	if err != nil {
+		t.Fatalf("ListTree: %v", err)
+	}
+	for _, entry := range tree {
+		switch entry.FileName {
+		case "escape_dir", "evil_dir.ymind.json", "escape_file.ymind.json", "dangling.ymind.json", "sneaky_git":
+			t.Fatalf("ListTree must skip symlink entry %q", entry.FileName)
+		}
+	}
+
+	doc := model.MindMap{Title: "Pwned", Root: &model.Node{ID: "root", Text: "Pwned"}}
+
+	// ReadMap via symlinks must fail.
+	for _, p := range []string{"escape_dir/secret.ymind.json", "escape_file.ymind.json", "evil_dir.ymind.json", "sneaky_git/hidden.ymind.json"} {
+		if _, err := svc.ReadMap(v.ID, p); err == nil {
+			t.Errorf("ReadMap(%q) should reject symlink escape", p)
+		}
+	}
+
+	// SaveMap via symlinks must fail and must NOT touch outside files.
+	for _, p := range []string{"escape_dir/secret.ymind.json", "escape_dir/new.ymind.json", "escape_file.ymind.json", "dangling.ymind.json", "sneaky_git/hidden.ymind.json"} {
+		if _, err := svc.SaveMap(v.ID, p, doc); err == nil {
+			t.Errorf("SaveMap(%q) should reject symlink escape", p)
+		}
+	}
+	if _, err := os.Stat(danglingTarget); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("dangling symlink target should NOT have been created")
+	}
+	if got, err := os.ReadFile(outsideMap); err != nil || string(got) != string(outsidePayload) {
+		t.Fatalf("outsideMap was modified via SaveMap symlink escape!")
+	}
+
+	// CreateMap inside symlinked dir must fail.
+	if _, err := svc.CreateMap(v.ID, "escape_dir", "Injected", nil); err == nil {
+		t.Errorf("CreateMap inside escape_dir should fail")
+	}
+	if _, err := svc.CreateMap(v.ID, "sneaky_git", "Injected", nil); err == nil {
+		t.Errorf("CreateMap inside sneaky_git should fail")
+	}
+
+	// CreateFolder inside symlinked dir must fail.
+	if _, err := svc.CreateFolder(v.ID, "escape_dir", "Sub"); err == nil {
+		t.Errorf("CreateFolder inside escape_dir should fail")
+	}
+
+	// RenameEntry on symlinks or inside symlinked dir must fail.
+	for _, p := range []string{"escape_dir/secret.ymind.json", "escape_file.ymind.json", "escape_dir"} {
+		if _, err := svc.RenameEntry(v.ID, p, "Renamed"); err == nil {
+			t.Errorf("RenameEntry(%q) should fail on symlink", p)
+		}
+	}
+
+	// MoveEntry to/from symlinks must fail.
+	if _, err := svc.MoveEntry(v.ID, insideMap.Path, "escape_dir"); err == nil {
+		t.Errorf("MoveEntry into escape_dir should fail")
+	}
+	if _, err := svc.MoveEntry(v.ID, "escape_dir/secret.ymind.json", "Inside"); err == nil {
+		t.Errorf("MoveEntry from escape_dir should fail")
+	}
+	if _, err := svc.MoveEntry(v.ID, "escape_file.ymind.json", "Inside"); err == nil {
+		t.Errorf("MoveEntry of symlink file should fail")
+	}
+
+	// DeleteEntry on symlinks or inside symlinked dir must fail and leave outside files intact.
+	for _, p := range []string{"escape_dir/secret.ymind.json", "escape_file.ymind.json", "escape_dir"} {
+		if err := svc.DeleteEntry(v.ID, p); err == nil {
+			t.Errorf("DeleteEntry(%q) should fail on symlink", p)
+		}
+	}
+	if _, err := os.Stat(outsideMap); err != nil {
+		t.Fatalf("outsideMap must still exist after DeleteEntry attempts: %v", err)
+	}
+}
+
+func TestReadMapValidationAndSizeCap(t *testing.T) {
+	svc := newTestService(t)
+	vaultDir := filepath.Join(t.TempDir(), "ReadVault")
+	v, err := svc.AddVault(vaultDir, "ReadVault", true, false)
+	if err != nil {
+		t.Fatalf("AddVault: %v", err)
+	}
+
+	// Plain non-map file must be rejected by ReadMap.
+	if err := os.WriteFile(filepath.Join(vaultDir, "notes.txt"), []byte("hello"), 0o600); err != nil {
+		t.Fatalf("write notes.txt: %v", err)
+	}
+	if _, err := svc.ReadMap(v.ID, "notes.txt"); err == nil {
+		t.Fatalf("ReadMap should reject non-.ymind.json file")
+	}
+
+	// Empty path must be rejected.
+	if _, err := svc.ReadMap(v.ID, ""); err == nil {
+		t.Fatalf("ReadMap should reject empty relPath")
+	}
+
+	// Directory ending in .ymind.json must be rejected.
+	if err := os.Mkdir(filepath.Join(vaultDir, "dir.ymind.json"), 0o755); err != nil {
+		t.Fatalf("mkdir dir.ymind.json: %v", err)
+	}
+	if _, err := svc.ReadMap(v.ID, "dir.ymind.json"); err == nil {
+		t.Fatalf("ReadMap should reject directory")
+	}
+
+	// Oversized file (> 10 MiB) must be rejected.
+	bigPath := filepath.Join(vaultDir, "huge.ymind.json")
+	f, err := os.Create(bigPath)
+	if err != nil {
+		t.Fatalf("create huge file: %v", err)
+	}
+	if err := f.Truncate(maxMapFileBytes + 1); err != nil {
+		_ = f.Close()
+		t.Fatalf("truncate huge file: %v", err)
+	}
+	_ = f.Close()
+
+	if _, err := svc.ReadMap(v.ID, "huge.ymind.json"); err == nil {
+		t.Fatalf("ReadMap should reject files exceeding 10 MiB")
+	}
+}
+
+func TestMindMapValidationNormalisationAndColours(t *testing.T) {
+	svc := newTestService(t)
+	vaultDir := filepath.Join(t.TempDir(), "ValVault")
+	v, err := svc.AddVault(vaultDir, "ValVault", true, false)
+	if err != nil {
+		t.Fatalf("AddVault: %v", err)
+	}
+
+	// 1. CreateMap fills missing Settings individually without clobbering existing fields,
+	// strips nil children recursively, repairs empty/duplicate node IDs, and strips invalid hex colours.
+	initial := &model.MindMap{
+		Title: "Custom Settings Map",
+		Settings: model.MapSettings{
+			// Layout intentionally empty to verify Theme/Font/Background are NOT clobbered.
+			Theme:         "ocean",
+			Font:          "serif",
+			Background:    "grid",
+			LineStyle:     "bogus-style",
+			CustomPalette: []string{"#abc", "#10b981", "#ABCDEF", "red", "#12345", "#12345678", "javascript:alert(1)", " #fff "},
+		},
+		Root: &model.Node{
+			ID:    "",
+			Text:  "Root",
+			Color: "url(http://evil)",
+			Side:  "sideways",
+			Shape: "triangle",
+			Children: []*model.Node{
+				nil,
+				{
+					ID:    "dup",
+					Text:  "Child 1",
+					Color: "#1a2B3c",
+					Side:  "left",
+					Shape: "pill",
+					Children: []*model.Node{
+						nil,
+						{ID: "dup", Text: "Grandchild dup", Color: "#fff"},
+						{ID: "", Text: "Grandchild empty", Color: "#1234"},
+						nil,
+					},
+				},
+				nil,
+			},
+		},
+	}
+
+	created, err := svc.CreateMap(v.ID, "", "Custom Settings Map", initial)
+	if err != nil {
+		t.Fatalf("CreateMap: %v", err)
+	}
+
+	// Settings preserved & normalised individually.
+	st := created.Map.Settings
+	if st.Layout != "mindmap" || st.LineStyle != "curved" || st.Theme != "ocean" || st.Font != "serif" || st.Background != "grid" {
+		t.Fatalf("unexpected normalised settings: %+v", st)
+	}
+	wantPalette := []string{"#abc", "#10b981", "#ABCDEF"}
+	if len(st.CustomPalette) != len(wantPalette) {
+		t.Fatalf("CustomPalette = %v, want %v", st.CustomPalette, wantPalette)
+	}
+	for i := range wantPalette {
+		if st.CustomPalette[i] != wantPalette[i] {
+			t.Fatalf("CustomPalette[%d] = %q, want %q", i, st.CustomPalette[i], wantPalette[i])
+		}
+	}
+
+	// Root & children normalised: nil stripped, colours sanitised, enums normalised, IDs unique & non-empty.
+	root := created.Map.Root
+	if root == nil || root.ID != "root" || root.Color != "" || root.Side != "" || root.Shape != "" {
+		t.Fatalf("unexpected normalised root: %+v", root)
+	}
+	if len(root.Children) != 1 {
+		t.Fatalf("expected 1 non-nil child under root, got %d", len(root.Children))
+	}
+	c1 := root.Children[0]
+	if c1.ID != "dup" || c1.Color != "#1a2B3c" || c1.Side != "left" || c1.Shape != "pill" {
+		t.Fatalf("unexpected child 1: %+v", c1)
+	}
+	if len(c1.Children) != 2 {
+		t.Fatalf("expected 2 non-nil grandchildren, got %d", len(c1.Children))
+	}
+	gc1, gc2 := c1.Children[0], c1.Children[1]
+	if gc1.ID == "" || gc1.ID == c1.ID || gc1.Color != "#fff" {
+		t.Fatalf("expected unique non-empty ID and valid #fff on gc1: %+v", gc1)
+	}
+	if gc2.ID == "" || gc2.ID == gc1.ID || gc2.ID == c1.ID || gc2.Color != "" {
+		t.Fatalf("expected unique non-empty ID and stripped invalid colour on gc2: %+v", gc2)
+	}
+
+	// 2. ReadMap normalises raw JSON with root:null, nil children, partial settings, and invalid colours.
+	rawMapPath := filepath.Join(vaultDir, "raw.ymind.json")
+	rawJSON := `{
+		"title": "Raw Disk Map",
+		"settings": {"theme": "grape", "customPalette": ["#123", "not-a-color"]},
+		"root": {"id": "", "text": "R", "color": "expression(1)", "children": [null, {"id": "a", "text": "A", "color": "#00ff00"}, null]}
+	}`
+	if err := os.WriteFile(rawMapPath, []byte(rawJSON), 0o600); err != nil {
+		t.Fatalf("write raw.ymind.json: %v", err)
+	}
+	loaded, err := svc.ReadMap(v.ID, "raw.ymind.json")
+	if err != nil {
+		t.Fatalf("ReadMap raw: %v", err)
+	}
+	if loaded.Map.Settings.Theme != "grape" || loaded.Map.Settings.Layout != "mindmap" {
+		t.Fatalf("ReadMap clobbered settings: %+v", loaded.Map.Settings)
+	}
+	if len(loaded.Map.Settings.CustomPalette) != 1 || loaded.Map.Settings.CustomPalette[0] != "#123" {
+		t.Fatalf("ReadMap palette not sanitised: %v", loaded.Map.Settings.CustomPalette)
+	}
+	if loaded.Map.Root.Color != "" || len(loaded.Map.Root.Children) != 1 || loaded.Map.Root.Children[0].Color != "#00ff00" {
+		t.Fatalf("ReadMap node tree not sanitised: %+v", loaded.Map.Root)
+	}
+
+	// ReadMap with null root normalises a default root node.
+	nullRootPath := filepath.Join(vaultDir, "nullroot.ymind.json")
+	if err := os.WriteFile(nullRootPath, []byte(`{"title":"NoRoot"}`), 0o600); err != nil {
+		t.Fatalf("write nullroot: %v", err)
+	}
+	nullLoaded, err := svc.ReadMap(v.ID, "nullroot.ymind.json")
+	if err != nil {
+		t.Fatalf("ReadMap nullroot: %v", err)
+	}
+	if nullLoaded.Map.Root == nil || nullLoaded.Map.Root.ID != "root" {
+		t.Fatalf("expected normalised root node, got %+v", nullLoaded.Map.Root)
+	}
+
+	// 3. SaveMap rejects Root == nil.
+	if _, err := svc.SaveMap(v.ID, created.Path, model.MindMap{Title: "Bad", Root: nil}); err == nil {
+		t.Fatalf("SaveMap should reject Root == nil")
+	}
+
+	// 4. Max depth cap (256 allowed, 257 rejected).
+	buildChain := func(depth int) *model.Node {
+		root := &model.Node{ID: "n0", Text: "0"}
+		cur := root
+		for i := 1; i <= depth; i++ {
+			child := &model.Node{ID: fmt.Sprintf("n%d", i), Text: "x"}
+			cur.Children = []*model.Node{child}
+			cur = child
+		}
+		return root
+	}
+	if _, err := svc.SaveMap(v.ID, created.Path, model.MindMap{Title: "DeepOK", Root: buildChain(maxTreeDepth)}); err != nil {
+		t.Fatalf("SaveMap at exact max depth %d should succeed: %v", maxTreeDepth, err)
+	}
+	if _, err := svc.SaveMap(v.ID, created.Path, model.MindMap{Title: "TooDeep", Root: buildChain(maxTreeDepth + 1)}); err == nil {
+		t.Fatalf("SaveMap exceeding max depth %d should fail", maxTreeDepth)
+	}
+
+	// 5. Max node count cap (25,001 rejected).
+	manyChildren := make([]*model.Node, maxNodeCount)
+	for i := range manyChildren {
+		manyChildren[i] = &model.Node{ID: fmt.Sprintf("c%d", i), Text: "n"}
+	}
+	tooMany := model.MindMap{
+		Title: "TooMany",
+		Root:  &model.Node{ID: "root", Text: "Root", Children: manyChildren}, // root + 25,000 children = 25,001 nodes
+	}
+	if _, err := svc.SaveMap(v.ID, created.Path, tooMany); err == nil {
+		t.Fatalf("SaveMap exceeding max node count %d should fail", maxNodeCount)
+	}
+}
+
+func TestScanDirDepthAndEntryCaps(t *testing.T) {
+	svc := newTestService(t)
+	vaultDir := filepath.Join(t.TempDir(), "CapVault")
+	v, err := svc.AddVault(vaultDir, "CapVault", true, false)
+	if err != nil {
+		t.Fatalf("AddVault: %v", err)
+	}
+
+	// Create 70 nested directories (> maxScanDepth = 64).
+	cur := vaultDir
+	for i := 0; i < 70; i++ {
+		cur = filepath.Join(cur, fmt.Sprintf("d%02d", i))
+		if err := os.Mkdir(cur, 0o755); err != nil {
+			t.Fatalf("mkdir depth %d: %v", i, err)
+		}
+	}
+	// Put a map inside depth 70 (beyond cap).
+	if err := os.WriteFile(filepath.Join(cur, "deep.ymind.json"), []byte(`{"title":"deep"}`), 0o600); err != nil {
+		t.Fatalf("write deep map: %v", err)
+	}
+
+	// Also add a .TMP file (uppercase) that must be hidden.
+	if err := os.WriteFile(filepath.Join(vaultDir, "scratch.TMP"), []byte("x"), 0o600); err != nil {
+		t.Fatalf("write scratch.TMP: %v", err)
+	}
+
+	tree, err := svc.ListTree(v.ID)
+	if err != nil {
+		t.Fatalf("ListTree: %v", err)
+	}
+	var maxSeenDepth func(entries []model.TreeEntry, depth int) int
+	maxSeenDepth = func(entries []model.TreeEntry, depth int) int {
+		best := depth
+		for _, e := range entries {
+			if e.FileName == "scratch.TMP" {
+				t.Errorf(".TMP file should be hidden")
+			}
+			if len(e.Children) > 0 {
+				if d := maxSeenDepth(e.Children, depth+1); d > best {
+					best = d
+				}
+			}
+		}
+		return best
+	}
+	if got := maxSeenDepth(tree, 1); got > maxScanDepth {
+		t.Fatalf("scanDir exceeded maxScanDepth: got %d, cap %d", got, maxScanDepth)
+	}
+
+	// Verify entry cap using scanDirInRoot with a small cap.
+	flatDir := t.TempDir()
+	for i := 0; i < 25; i++ {
+		name := fmt.Sprintf("m%02d.ymind.json", i)
+		if err := os.WriteFile(filepath.Join(flatDir, name), []byte(`{}`), 0o600); err != nil {
+			t.Fatalf("write flat map: %v", err)
+		}
+	}
+	r, err := os.OpenRoot(flatDir)
+	if err != nil {
+		t.Fatalf("OpenRoot: %v", err)
+	}
+	defer r.Close()
+	total := 0
+	entries, err := scanDirInRoot(r, "", 0, &total, maxScanDepth, 10)
+	if err != nil {
+		t.Fatalf("scanDirInRoot: %v", err)
+	}
+	if len(entries) != 10 || total != 10 {
+		t.Fatalf("expected entry cap 10, got len=%d total=%d", len(entries), total)
+	}
+}
+
+func TestRenameEntryEdgeCases(t *testing.T) {
+	svc := newTestService(t)
+	vaultDir := filepath.Join(t.TempDir(), "RenameVault")
+	v, err := svc.AddVault(vaultDir, "RenameVault", true, false)
+	if err != nil {
+		t.Fatalf("AddVault: %v", err)
+	}
+
+	// Reject vault root rename.
+	if _, err := svc.RenameEntry(v.ID, "", "NewRoot"); err == nil {
+		t.Fatalf("expected error renaming vault root")
+	}
+
+	// Reject renaming non-map regular file.
+	otherFile := filepath.Join(vaultDir, "notes.md")
+	if err := os.WriteFile(otherFile, []byte("# notes"), 0o600); err != nil {
+		t.Fatalf("write notes.md: %v", err)
+	}
+	if _, err := svc.RenameEntry(v.ID, "notes.md", "renamed"); err == nil {
+		t.Fatalf("expected error renaming non-map file")
+	}
+
+	// Create a map and test case-only rename + title update.
+	created, err := svc.CreateMap(v.ID, "", "notes", nil)
+	if err != nil {
+		t.Fatalf("CreateMap: %v", err)
+	}
+	renamed, err := svc.RenameEntry(v.ID, created.Path, "Notes")
+	if err != nil {
+		t.Fatalf("case-only RenameEntry: %v", err)
+	}
+	if renamed != "Notes.ymind.json" {
+		t.Fatalf("renamed = %q, want Notes.ymind.json", renamed)
+	}
+	reloaded, err := svc.ReadMap(v.ID, renamed)
+	if err != nil {
+		t.Fatalf("ReadMap after case-only rename: %v", err)
+	}
+	if reloaded.Map.Title != "Notes" {
+		t.Fatalf("doc.Title = %q, want %q", reloaded.Map.Title, "Notes")
+	}
+
+	// Case-insensitive .YMIND.JSON suffix stripping in RenameEntry & DuplicateMap.
+	upperRenamed, err := svc.RenameEntry(v.ID, renamed, "Strategy.YMIND.JSON")
+	if err != nil {
+		t.Fatalf("RenameEntry uppercase suffix: %v", err)
+	}
+	if upperRenamed != "Strategy.YMIND.JSON" {
+		t.Fatalf("upperRenamed = %q, want Strategy.YMIND.JSON", upperRenamed)
+	}
+	upperLoaded, err := svc.ReadMap(v.ID, upperRenamed)
+	if err != nil {
+		t.Fatalf("ReadMap uppercase suffix: %v", err)
+	}
+	if upperLoaded.Map.Title != "Strategy" {
+		t.Fatalf("doc.Title = %q, want Strategy (case-insensitive suffix strip)", upperLoaded.Map.Title)
+	}
+
+	// Blank out Title on disk and verify DuplicateMap strips .YMIND.JSON case-insensitively.
+	blankTitleJSON := `{"version":1,"id":"m1","title":"","root":{"id":"root","text":"R"}}`
+	if err := os.WriteFile(filepath.Join(vaultDir, upperRenamed), []byte(blankTitleJSON), 0o600); err != nil {
+		t.Fatalf("overwrite blank title: %v", err)
+	}
+	dup, err := svc.DuplicateMap(v.ID, upperRenamed)
+	if err != nil {
+		t.Fatalf("DuplicateMap uppercase suffix: %v", err)
+	}
+	if dup.Map.Title != "Strategy (Copy)" {
+		t.Fatalf("DuplicateMap Title = %q, want %q", dup.Map.Title, "Strategy (Copy)")
+	}
+
+	// Reject empty/reserved stems with .ymind.json suffix.
+	if _, err := svc.RenameEntry(v.ID, upperRenamed, ".ymind.json"); err == nil {
+		t.Fatalf("expected error for '.ymind.json' rename")
+	}
+	if _, err := svc.RenameEntry(v.ID, upperRenamed, "CON.ymind.json"); err == nil {
+		t.Fatalf("expected error for 'CON.ymind.json' rename")
+	}
+
+	// Test os.SameFile case-only rename path on POSIX via hard link simulation,
+	// and verify an unrelated hard link (different name) is still rejected as conflict.
+	if runtime.GOOS != "windows" {
+		src, err := svc.CreateMap(v.ID, "", "alpha", nil)
+		if err != nil {
+			t.Fatalf("CreateMap alpha: %v", err)
+		}
+		srcAbs := filepath.Join(vaultDir, src.Path)
+		sameCaseAlias := filepath.Join(vaultDir, "Alpha.ymind.json")
+		otherAlias := filepath.Join(vaultDir, "beta.ymind.json")
+		if err := os.Link(srcAbs, sameCaseAlias); err != nil {
+			t.Fatalf("os.Link same-case alias: %v", err)
+		}
+		if err := os.Link(srcAbs, otherAlias); err != nil {
+			t.Fatalf("os.Link other alias: %v", err)
+		}
+
+		// Unrelated hard link with different name must still conflict.
+		if _, err := svc.RenameEntry(v.ID, src.Path, "beta"); !errors.Is(err, os.ErrExist) {
+			t.Fatalf("expected conflict error for unrelated hard link, got %v", err)
+		}
+		// Case-matching alias pointing to same inode (simulating case-insensitive FS) must be permitted.
+		if got, err := svc.RenameEntry(v.ID, src.Path, "Alpha"); err != nil || got != "Alpha.ymind.json" {
+			t.Fatalf("expected os.SameFile case-only rename to succeed, got path=%q err=%v", got, err)
+		}
+	}
+}
+
+func TestMoveEntryEdgeCases(t *testing.T) {
+	svc := newTestService(t)
+	vaultDir := filepath.Join(t.TempDir(), "MoveVault")
+	v, err := svc.AddVault(vaultDir, "MoveVault", true, false)
+	if err != nil {
+		t.Fatalf("AddVault: %v", err)
+	}
+
+	if _, err := svc.CreateFolder(v.ID, "", "Work"); err != nil {
+		t.Fatalf("CreateFolder Work: %v", err)
+	}
+	if _, err := svc.CreateFolder(v.ID, "Work", "Sub"); err != nil {
+		t.Fatalf("CreateFolder Work/Sub: %v", err)
+	}
+	m, err := svc.CreateMap(v.ID, "", "Plan", nil)
+	if err != nil {
+		t.Fatalf("CreateMap Plan: %v", err)
+	}
+
+	// Nonexistent destination folder must fail and MUST NOT be created on disk.
+	if _, err := svc.MoveEntry(v.ID, m.Path, "DoesNotExist"); err == nil {
+		t.Fatalf("expected error moving into nonexistent folder")
+	}
+	if _, err := os.Stat(filepath.Join(vaultDir, "DoesNotExist")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("MoveEntry must not create missing destination folders")
+	}
+
+	// Moving into a regular file must fail.
+	otherMap, err := svc.CreateMap(v.ID, "", "TargetFile", nil)
+	if err != nil {
+		t.Fatalf("CreateMap TargetFile: %v", err)
+	}
+	if _, err := svc.MoveEntry(v.ID, m.Path, otherMap.Path); err == nil {
+		t.Fatalf("expected error moving into a file destination")
+	}
+
+	// Moving non-map regular file must fail.
+	if err := os.WriteFile(filepath.Join(vaultDir, "doc.txt"), []byte("hi"), 0o600); err != nil {
+		t.Fatalf("write doc.txt: %v", err)
+	}
+	if _, err := svc.MoveEntry(v.ID, "doc.txt", "Work"); err == nil {
+		t.Fatalf("expected error moving non-map file")
+	}
+
+	// Moving folder into itself or descendant must fail.
 	if _, err := svc.MoveEntry(v.ID, "Work", "Work"); err == nil {
 		t.Fatalf("expected error moving folder into itself")
 	}
-
-	// Attempt to read outside vault via traversal; normaliseRelPath clamps inside vault root.
-	outsideFile := filepath.Join(filepath.Dir(vaultDir), "secret.ymind.json")
-	if err := os.WriteFile(outsideFile, []byte(`{"title":"secret"}`), 0o644); err != nil {
-		t.Fatalf("write outside file: %v", err)
+	if _, err := svc.MoveEntry(v.ID, "Work", "Work/Sub"); err == nil {
+		t.Fatalf("expected error moving folder into descendant")
 	}
-	if _, err := svc.ReadMap(v.ID, "../secret.ymind.json"); err == nil {
-		t.Fatalf("expected traversal path not to read outside vault")
+
+	// No-op self-move returns source path cleanly.
+	if got, err := svc.MoveEntry(v.ID, m.Path, ""); err != nil || got != m.Path {
+		t.Fatalf("no-op self-move got (%q, %v), want (%q, nil)", got, err, m.Path)
+	}
+}
+
+func TestDeleteEntryEmptyVaultIDAndProtection(t *testing.T) {
+	svc := newTestService(t)
+	vaultDir := filepath.Join(t.TempDir(), "DelVault")
+	v, err := svc.AddVault(vaultDir, "DelVault", true, false)
+	if err != nil {
+		t.Fatalf("AddVault: %v", err)
+	}
+
+	created, err := svc.CreateMap(v.ID, "", "ActiveMap", nil)
+	if err != nil {
+		t.Fatalf("CreateMap: %v", err)
+	}
+	if st := svc.GetState(); st.LastMapPath != created.Path {
+		t.Fatalf("expected LastMapPath=%q, got %q", created.Path, st.LastMapPath)
+	}
+
+	// Delete with empty vaultID must resolve to active vault and clean LastMapByVault.
+	if err := svc.DeleteEntry("", created.Path); err != nil {
+		t.Fatalf("DeleteEntry with empty vaultID: %v", err)
+	}
+	if st := svc.GetState(); st.LastMapPath != "" {
+		t.Fatalf("expected LastMapPath cleared after DeleteEntry('', ...), got %q", st.LastMapPath)
+	}
+
+	// Deleting nonexistent entry must fail with os.ErrNotExist.
+	if err := svc.DeleteEntry(v.ID, "missing.ymind.json"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected os.ErrNotExist deleting missing entry, got %v", err)
+	}
+
+	// Deleting non-map file must fail and leave the file intact.
+	other := filepath.Join(vaultDir, "keep.md")
+	if err := os.WriteFile(other, []byte("precious"), 0o600); err != nil {
+		t.Fatalf("write keep.md: %v", err)
+	}
+	if err := svc.DeleteEntry(v.ID, "keep.md"); err == nil {
+		t.Fatalf("expected error deleting non-map file")
+	}
+	if _, err := os.Stat(other); err != nil {
+		t.Fatalf("non-map file keep.md should remain intact: %v", err)
+	}
+
+	// Deleting vault root must fail.
+	if err := svc.DeleteEntry(v.ID, ""); err == nil {
+		t.Fatalf("expected error deleting vault root")
+	}
+}
+
+func TestParentValidationOnCreateFolderAndSaveMap(t *testing.T) {
+	svc := newTestService(t)
+	vaultDir := filepath.Join(t.TempDir(), "ParentVault")
+	v, err := svc.AddVault(vaultDir, "ParentVault", true, false)
+	if err != nil {
+		t.Fatalf("AddVault: %v", err)
+	}
+
+	// CreateFolder must fail when parent does not exist (no MkdirAll).
+	if _, err := svc.CreateFolder(v.ID, "MissingParent", "Child"); err == nil {
+		t.Fatalf("expected CreateFolder to fail for missing parent")
+	}
+	if _, err := os.Stat(filepath.Join(vaultDir, "MissingParent")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("CreateFolder must not auto-create MissingParent")
+	}
+
+	// SaveMap must NOT resurrect a deleted folder.
+	if _, err := svc.CreateFolder(v.ID, "", "TempFolder"); err != nil {
+		t.Fatalf("CreateFolder TempFolder: %v", err)
+	}
+	m, err := svc.CreateMap(v.ID, "TempFolder", "Ephemeral", nil)
+	if err != nil {
+		t.Fatalf("CreateMap: %v", err)
+	}
+	if err := svc.DeleteEntry(v.ID, "TempFolder"); err != nil {
+		t.Fatalf("DeleteEntry TempFolder: %v", err)
+	}
+	if _, err := svc.SaveMap(v.ID, m.Path, m.Map); err == nil {
+		t.Fatalf("SaveMap should fail after parent folder was deleted")
+	}
+	if _, err := os.Stat(filepath.Join(vaultDir, "TempFolder")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("SaveMap resurrected deleted folder TempFolder!")
+	}
+}
+
+func TestSanitiseSegmentEdgeCases(t *testing.T) {
+	validCases := []struct {
+		in   string
+		want string
+	}{
+		{"foo .", "foo"},
+		{". . foo . .", "foo"},
+		{"foo\x00bar\x01\x1f\x7fbaz", "foobarbaz"},
+		{"a/b\\c:d|e", "a-b-c-d-e"},
+		{"v1.0 release", "v1.0 release"},
+		{"Console", "Console"},
+		{"COM10", "COM10"},
+	}
+	for _, tc := range validCases {
+		got, err := sanitiseSegment(tc.in)
+		if err != nil {
+			t.Errorf("sanitiseSegment(%q) unexpected error: %v", tc.in, err)
+			continue
+		}
+		if got != tc.want {
+			t.Errorf("sanitiseSegment(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+
+	invalidCases := []string{
+		"",
+		"   ",
+		"\x00\x01\x1f\x7f",
+		".",
+		"..",
+		"...",
+		". . .",
+		"draft.tmp",
+		"DRAFT.TMP",
+		"CON",
+		"con",
+		"PRN",
+		"AUX",
+		"NUL",
+		"COM1",
+		"COM9",
+		"LPT1",
+		"LPT9",
+		"CON.txt",
+		"nul.ymind.json",
+		"CON .",
+	}
+	for _, in := range invalidCases {
+		if got, err := sanitiseSegment(in); err == nil {
+			t.Errorf("sanitiseSegment(%q) succeeded with %q, want error", in, got)
+		}
+	}
+
+	// Multibyte UTF-8 length cap must respect 180 bytes on a valid UTF-8 boundary.
+	longEmoji := strings.Repeat("🧠", 80) // 320 bytes
+	got, err := sanitiseSegment(longEmoji)
+	if err != nil {
+		t.Fatalf("sanitiseSegment(longEmoji) error: %v", err)
+	}
+	if len(got) > maxSegmentBytes || !utf8.ValidString(got) {
+		t.Fatalf("sanitiseSegment(longEmoji) len=%d validUTF8=%v, want <= %d and valid UTF-8", len(got), utf8.ValidString(got), maxSegmentBytes)
+	}
+}
+
+func TestCreateMapDuplicateAndSeedTitleSync(t *testing.T) {
+	svc := newTestService(t)
+	vaultDir := filepath.Join(t.TempDir(), "SyncVault")
+	v, err := svc.AddVault(vaultDir, "SyncVault", true, false)
+	if err != nil {
+		t.Fatalf("AddVault: %v", err)
+	}
+
+	// CreateMap strips trailing .ymind.json (case-insensitively) to avoid double suffix.
+	first, err := svc.CreateMap(v.ID, "", "Roadmap.YMIND.JSON", nil)
+	if err != nil {
+		t.Fatalf("CreateMap first: %v", err)
+	}
+	if first.Path != "Roadmap.ymind.json" || first.Map.Title != "Roadmap" {
+		t.Fatalf("unexpected first map: path=%q title=%q", first.Path, first.Map.Title)
+	}
+
+	// Second map with same title gets deduplicated filename AND synced Title & Root.Text.
+	second, err := svc.CreateMap(v.ID, "", "Roadmap", nil)
+	if err != nil {
+		t.Fatalf("CreateMap second: %v", err)
+	}
+	if second.Path != "Roadmap 2.ymind.json" || second.Map.Title != "Roadmap 2" || second.Map.Root.Text != "Roadmap 2" {
+		t.Fatalf("unexpected second map: path=%q title=%q root=%q", second.Path, second.Map.Title, second.Map.Root.Text)
+	}
+
+	// DuplicateMap twice: second copy gets " 2" suffix in both filename AND doc.Title.
+	dup1, err := svc.DuplicateMap(v.ID, first.Path)
+	if err != nil {
+		t.Fatalf("DuplicateMap 1: %v", err)
+	}
+	if dup1.Path != "Roadmap (Copy).ymind.json" || dup1.Map.Title != "Roadmap (Copy)" {
+		t.Fatalf("unexpected dup1: path=%q title=%q", dup1.Path, dup1.Map.Title)
+	}
+	dup2, err := svc.DuplicateMap(v.ID, first.Path)
+	if err != nil {
+		t.Fatalf("DuplicateMap 2: %v", err)
+	}
+	if dup2.Path != "Roadmap (Copy) 2.ymind.json" || dup2.Map.Title != "Roadmap (Copy) 2" {
+		t.Fatalf("unexpected dup2: path=%q title=%q", dup2.Path, dup2.Map.Title)
+	}
+
+	// Verify seedWelcomeMapsLocked records the ACTUAL created path in LastMapByVault
+	// even if "Getting Started/Welcome to YourMind.ymind.json" already existed.
+	if _, err := svc.CreateMap(v.ID, "Getting Started", "Welcome to YourMind", nil); err != nil {
+		t.Fatalf("pre-create Welcome map: %v", err)
+	}
+	svc.mu.Lock()
+	err = svc.seedWelcomeMapsLocked(v.ID)
+	svc.mu.Unlock()
+	if err != nil {
+		t.Fatalf("seedWelcomeMapsLocked: %v", err)
+	}
+	wantSeedPath := "Getting Started/Welcome to YourMind 2.ymind.json"
+	if got := svc.GetState().LastMapPath; got != wantSeedPath {
+		t.Fatalf("LastMapPath = %q, want %q", got, wantSeedPath)
+	}
+}
+
+func TestAddVaultSymlinkCanonicalDeduplication(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks may require elevated privileges on Windows")
+	}
+	svc := newTestService(t)
+	base := t.TempDir()
+	realVault := filepath.Join(base, "RealVault")
+	linkVault := filepath.Join(base, "LinkVault")
+	if err := os.MkdirAll(realVault, 0o755); err != nil {
+		t.Fatalf("mkdir RealVault: %v", err)
+	}
+	if err := os.Symlink(realVault, linkVault); err != nil {
+		t.Fatalf("symlink LinkVault: %v", err)
+	}
+
+	v1, err := svc.AddVault(realVault, "Primary", false, false)
+	if err != nil {
+		t.Fatalf("AddVault real: %v", err)
+	}
+	v2, err := svc.AddVault(linkVault, "", false, false)
+	if err != nil {
+		t.Fatalf("AddVault link: %v", err)
+	}
+	if v1.ID != v2.ID {
+		t.Fatalf("expected symlink vault to deduplicate to %q, got %q", v1.ID, v2.ID)
+	}
+	if st := svc.GetState(); len(st.Vaults) != 1 {
+		t.Fatalf("expected 1 registered vault after symlink dedup, got %d", len(st.Vaults))
+	}
+}
+
+func TestConcurrentSaveMapUnderRace(t *testing.T) {
+	svc := newTestService(t)
+	vaultDir := filepath.Join(t.TempDir(), "RaceVault")
+	v, err := svc.AddVault(vaultDir, "RaceVault", true, false)
+	if err != nil {
+		t.Fatalf("AddVault: %v", err)
+	}
+
+	created, err := svc.CreateMap(v.ID, "", "SharedMap", nil)
+	if err != nil {
+		t.Fatalf("CreateMap: %v", err)
+	}
+
+	// Also share a single MindMap value with nil children and invalid colours across goroutines
+	// to ensure SaveMap never mutates caller-owned pointers.
+	sharedDoc := model.MindMap{
+		Version: 1,
+		ID:      created.Map.ID,
+		Title:   "Shared",
+		Settings: model.MapSettings{
+			Layout:        "mindmap",
+			CustomPalette: []string{"#fff", "bad"},
+		},
+		Root: &model.Node{
+			ID:    "root",
+			Text:  "Shared Root",
+			Color: "bad-color",
+			Children: []*model.Node{
+				nil,
+				{ID: "c1", Text: "Child", Color: "#10b981"},
+			},
+		},
+	}
+
+	const workers = 20
+	var wg sync.WaitGroup
+	errCh := make(chan error, workers*2)
+
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			if idx%2 == 0 {
+				if _, err := svc.SaveMap(v.ID, created.Path, sharedDoc); err != nil {
+					errCh <- fmt.Errorf("SaveMap(shared) %d: %w", idx, err)
+					return
+				}
+			} else {
+				doc := model.MindMap{
+					Version:  1,
+					ID:       created.Map.ID,
+					Title:    fmt.Sprintf("Rev %d", idx),
+					Settings: model.DefaultMapSettings(),
+					Root: &model.Node{
+						ID:   "root",
+						Text: fmt.Sprintf("Root %d", idx),
+						Children: []*model.Node{
+							{ID: fmt.Sprintf("n_%d", idx), Text: "Item"},
+						},
+					},
+				}
+				if _, err := svc.SaveMap(v.ID, created.Path, doc); err != nil {
+					errCh <- fmt.Errorf("SaveMap(rev) %d: %w", idx, err)
+					return
+				}
+			}
+			if _, err := svc.ReadMap(v.ID, created.Path); err != nil {
+				errCh <- fmt.Errorf("ReadMap %d: %w", idx, err)
+				return
+			}
+		}(i)
+	}
+
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatalf("concurrent operation failed: %v", err)
+	}
+
+	// Verify final file on disk is valid JSON and no temp files remain.
+	finalMap, err := svc.ReadMap(v.ID, created.Path)
+	if err != nil {
+		t.Fatalf("final ReadMap: %v", err)
+	}
+	if finalMap.Map.Root == nil {
+		t.Fatalf("final map root is nil")
+	}
+	entries, err := os.ReadDir(vaultDir)
+	if err != nil {
+		t.Fatalf("ReadDir: %v", err)
+	}
+	for _, e := range entries {
+		if strings.HasSuffix(strings.ToLower(e.Name()), ".tmp") {
+			t.Fatalf("leftover temp file after concurrent saves: %s", e.Name())
+		}
 	}
 }

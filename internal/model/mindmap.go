@@ -67,32 +67,18 @@ type AppConfig struct {
 
 // AppState is returned to the frontend on startup and after vault switches.
 type AppState struct {
-	Vaults        []VaultInfo       `json:"vaults"`
-	ActiveVaultID string            `json:"activeVaultId"`
-	LastMapPath   string            `json:"lastMapPath"`
-	ColorMode     string            `json:"colorMode"`
-	RuntimeMode   string            `json:"runtimeMode"` // desktop | web
-	HomeDir       string            `json:"homeDir"`
+	Vaults        []VaultInfo `json:"vaults"`
+	ActiveVaultID string      `json:"activeVaultId"`
+	LastMapPath   string      `json:"lastMapPath"`
+	ColorMode     string      `json:"colorMode"`
+	RuntimeMode   string      `json:"runtimeMode"` // desktop
+	HomeDir       string      `json:"homeDir"`
 }
 
 // OpenMapResponse wraps a loaded mind map with its vault-relative path.
 type OpenMapResponse struct {
 	Path string  `json:"path"`
 	Map  MindMap `json:"map"`
-}
-
-// DirEntry describes a directory in the local filesystem browser (used by the web vault picker).
-type DirEntry struct {
-	Name    string `json:"name"`
-	Path    string `json:"path"`
-	HasMaps bool   `json:"hasMaps"`
-}
-
-// DirListing is returned when browsing local folders to open or create a vault.
-type DirListing struct {
-	Path    string     `json:"path"`
-	Parent  string     `json:"parent"`
-	Entries []DirEntry `json:"entries"`
 }
 
 // DefaultMapSettings returns sensible defaults for a newly created map.
@@ -103,5 +89,15 @@ func DefaultMapSettings() MapSettings {
 		Theme:      "mint",
 		Font:       "inter",
 		Background: "dots",
+	}
+}
+
+// IsValidColorMode reports whether mode is one of the supported UI theme modes.
+func IsValidColorMode(mode string) bool {
+	switch mode {
+	case "light", "dark", "system":
+		return true
+	default:
+		return false
 	}
 }

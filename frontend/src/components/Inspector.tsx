@@ -30,6 +30,7 @@ interface InspectorProps {
   selectedDepth: number;
   isDark: boolean;
   focusNodeId: string | null;
+  rootBoundaryId?: string;
   onUpdateNode: (patch: Partial<MindNode>) => void;
   onUpdateSettings: (patch: Partial<MapSettings>) => void;
   onFocusNode: (id: string | null) => void;
@@ -65,6 +66,16 @@ const BACKGROUNDS: Array<{ id: CanvasBackground; label: string }> = [
   { id: 'plain', label: 'Plain' },
 ];
 
+function toColorInputHex(raw: string | undefined, fallback = '#0d8a78'): string {
+  const val = (raw ?? '').trim();
+  if (/^#[0-9a-fA-F]{6}$/.test(val)) return val.toLowerCase();
+  if (/^#[0-9a-fA-F]{3}$/.test(val)) {
+    const [, r, g, b] = val;
+    return `#${r}${r}${g}${g}${b}${b}`.toLowerCase();
+  }
+  return fallback;
+}
+
 export const Inspector: React.FC<InspectorProps> = ({
   map,
   mapPath,
@@ -72,6 +83,7 @@ export const Inspector: React.FC<InspectorProps> = ({
   selectedDepth,
   isDark,
   focusNodeId,
+  rootBoundaryId,
   onUpdateNode,
   onUpdateSettings,
   onFocusNode,
@@ -81,9 +93,20 @@ export const Inspector: React.FC<InspectorProps> = ({
   onClose,
 }) => {
   const [tab, setTab] = useState<'node' | 'map'>('node');
-  const [editingCustomPalette, setEditingCustomPalette] = useState(
-    map.settings.theme === 'custom',
-  );
+  const customPaletteScopeKey = `${map.id}::${mapPath}::${map.settings.theme}`;
+  const [customPaletteOverride, setCustomPaletteOverride] = useState<{
+    scopeKey: string;
+    open: boolean;
+  } | null>(null);
+
+  const editingCustomPalette =
+    customPaletteOverride?.scopeKey === customPaletteScopeKey
+      ? customPaletteOverride.open
+      : map.settings.theme === 'custom';
+
+  const setEditingCustomPalette = (open: boolean) => {
+    setCustomPaletteOverride({ scopeKey: customPaletteScopeKey, open });
+  };
 
   const activePalette = getActivePalette(map.settings, isDark);
   const customColors =
@@ -91,18 +114,26 @@ export const Inspector: React.FC<InspectorProps> = ({
       ? map.settings.customPalette
       : DEFAULT_CUSTOM_PALETTE;
 
-  const isRoot = selectedNode?.id === map.root.id;
+  const isMapRoot = selectedNode?.id === map.root.id;
+  const effectiveBoundary = rootBoundaryId ?? map.root.id;
+  const isRootBoundary = selectedNode?.id === effectiveBoundary || isMapRoot;
   const currentShape: NodeShape = (selectedNode?.shape as NodeShape) || 'auto';
 
   const handleSelectTheme = (id: ThemeId) => {
     if (id === 'custom') {
-      setEditingCustomPalette(true);
+      setCustomPaletteOverride({
+        scopeKey: `${map.id}::${mapPath}::custom`,
+        open: true,
+      });
       onUpdateSettings({
         theme: 'custom',
         customPalette: [...customColors],
       });
     } else {
-      setEditingCustomPalette(false);
+      setCustomPaletteOverride({
+        scopeKey: `${map.id}::${mapPath}::${id}`,
+        open: false,
+      });
       onUpdateSettings({ theme: id });
     }
   };
@@ -154,9 +185,9 @@ export const Inspector: React.FC<InspectorProps> = ({
                 >
                   {!selectedNode.color && <Check size={13} />}
                 </button>
-                {activePalette.map((hex) => (
+                {activePalette.map((hex, idx) => (
                   <button
-                    key={hex}
+                    key={`${idx}-${hex}`}
                     className={`swatch-btn ${selectedNode.color === hex ? 'active' : ''}`}
                     style={{ backgroundColor: hex }}
                     title={hex}
@@ -167,7 +198,7 @@ export const Inspector: React.FC<InspectorProps> = ({
                   <input
                     type="color"
                     className="swatch-custom-input"
-                    value={selectedNode.color || activePalette[0]}
+                    value={toColorInputHex(selectedNode.color || activePalette[0])}
                     onChange={(e) => onUpdateNode({ color: e.target.value })}
                   />
                 </label>
@@ -222,9 +253,16 @@ export const Inspector: React.FC<InspectorProps> = ({
                 <button
                   className="btn-secondary"
                   style={{ justifyContent: 'flex-start' }}
-                  onClick={() =>
-                    onFocusNode(focusNodeId === selectedNode.id ? null : selectedNode.id)
+                  disabled={isMapRoot && focusNodeId !== selectedNode.id}
+                  title={
+                    isMapRoot && focusNodeId !== selectedNode.id
+                      ? 'Select a branch node to focus'
+                      : undefined
                   }
+                  onClick={() => {
+                    if (isMapRoot && focusNodeId !== selectedNode.id) return;
+                    onFocusNode(focusNodeId === selectedNode.id ? null : selectedNode.id);
+                  }}
                 >
                   <Focus size={14} />
                   <span>
@@ -245,7 +283,7 @@ export const Inspector: React.FC<InspectorProps> = ({
                   </button>
                 )}
 
-                {!isRoot && (
+                {!isRootBoundary && (
                   <>
                     <button
                       className="btn-secondary"
@@ -355,7 +393,7 @@ export const Inspector: React.FC<InspectorProps> = ({
                     <label key={i} className="custom-palette-cell" title={`Slot ${i + 1}`}>
                       <input
                         type="color"
-                        value={hex}
+                        value={toColorInputHex(hex, DEFAULT_CUSTOM_PALETTE[i] ?? '#0d8a78')}
                         onChange={(e) => handleCustomColorChange(i, e.target.value)}
                       />
                       <span>{i === 0 ? 'Root' : `B${i}`}</span>

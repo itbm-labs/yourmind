@@ -6,33 +6,60 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/itbm-labs/yourmind/internal/config"
 	"github.com/itbm-labs/yourmind/internal/model"
 )
 
+const (
+	maxMapFileBytes  = 10 << 20 // 10 MiB
+	maxScanDepth     = 64
+	maxScanEntries   = 20000
+	maxTreeDepth     = 256
+	maxNodeCount     = 25000
+	maxDedupAttempts = 10000
+	maxSegmentBytes  = 180
+	maxCustomPalette = 64
+)
+
+var hexColorRe = regexp.MustCompile(`^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$`)
+
+type conflictError struct {
+	msg string
+}
+
+func (e conflictError) Error() string { return e.msg }
+func (e conflictError) Unwrap() error { return os.ErrExist }
+
+type notFoundError struct {
+	msg string
+}
+
+func (e notFoundError) Error() string { return e.msg }
+func (e notFoundError) Unwrap() error { return os.ErrNotExist }
+
 // Service implements all local vault and folder-based mind map operations.
 // It contains zero AI, cloud, or network logic: every operation reads and writes
 // plain files directly within registered local vault folders.
 type Service struct {
-	store       *config.Store
-	runtimeMode string
+	mu    sync.RWMutex
+	store *config.Store
 }
 
 // NewService constructs a vault service backed by the given local config store.
-func NewService(store *config.Store, runtimeMode string) *Service {
-	if runtimeMode == "" {
-		runtimeMode = "web"
-	}
+func NewService(store *config.Store) *Service {
 	return &Service{
-		store:       store,
-		runtimeMode: runtimeMode,
+		store: store,
 	}
 }
 
@@ -50,16 +77,14 @@ func (s *Service) GetState() model.AppState {
 		ActiveVaultID: cfg.ActiveVaultID,
 		LastMapPath:   cfg.LastMapByVault[cfg.ActiveVaultID],
 		ColorMode:     cfg.ColorMode,
-		RuntimeMode:   s.runtimeMode,
+		RuntimeMode:   "desktop",
 		HomeDir:       homeDir,
 	}
 }
 
 // SetColorMode saves the preferred theme mode ("light", "dark", or "system").
 func (s *Service) SetColorMode(mode string) error {
-	switch mode {
-	case "light", "dark", "system":
-	default:
+	if !model.IsValidColorMode(mode) {
 		return fmt.Errorf("unsupported colour mode %q", mode)
 	}
 	return s.store.Update(func(cfg *model.AppConfig) error {
@@ -71,6 +96,9 @@ func (s *Service) SetColorMode(mode string) error {
 // AddVault registers an existing or newly created folder on disk as a vault and activates it.
 // If seedSample is true and the folder has no maps yet, a starter folder and Welcome map are created.
 func (s *Service) AddVault(rawPath string, name string, createIfMissing bool, seedSample bool) (model.VaultInfo, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	cleaned, err := normaliseLocalDir(rawPath)
 	if err != nil {
 		return model.VaultInfo{}, err
@@ -89,6 +117,8 @@ func (s *Service) AddVault(rawPath string, name string, createIfMissing bool, se
 		return model.VaultInfo{}, errors.New("selected path is not a folder")
 	}
 
+	canonical := canonicaliseExistingDir(cleaned)
+
 	vaultName := strings.TrimSpace(name)
 	if vaultName == "" {
 		vaultName = filepath.Base(cleaned)
@@ -102,10 +132,11 @@ func (s *Service) AddVault(rawPath string, name string, createIfMissing bool, se
 
 	err = s.store.Update(func(cfg *model.AppConfig) error {
 		for i := range cfg.Vaults {
-			if filepath.Clean(cfg.Vaults[i].Path) == cleaned {
+			if canonicaliseExistingDir(cfg.Vaults[i].Path) == canonical {
 				if strings.TrimSpace(name) != "" {
 					cfg.Vaults[i].Name = vaultName
 				}
+				cfg.Vaults[i].Path = canonical
 				cfg.Vaults[i].LastOpened = now
 				cfg.Vaults[i].Exists = true
 				cfg.ActiveVaultID = cfg.Vaults[i].ID
@@ -116,7 +147,7 @@ func (s *Service) AddVault(rawPath string, name string, createIfMissing bool, se
 		v := model.VaultInfo{
 			ID:         "vault_" + shortID(),
 			Name:       vaultName,
-			Path:       cleaned,
+			Path:       canonical,
 			Exists:     true,
 			LastOpened: now,
 		}
@@ -130,9 +161,9 @@ func (s *Service) AddVault(rawPath string, name string, createIfMissing bool, se
 	}
 
 	if seedSample {
-		tree, terr := s.ListTree(result.ID)
+		tree, terr := s.listTreeLocked(result.ID)
 		if terr == nil && !hasAnyMap(tree) {
-			_ = s.seedWelcomeMaps(result.ID)
+			_ = s.seedWelcomeMapsLocked(result.ID)
 		}
 	}
 
@@ -150,7 +181,7 @@ func (s *Service) SwitchVault(vaultID string) (model.AppState, error) {
 				return nil
 			}
 		}
-		return fmt.Errorf("vault %q not found", vaultID)
+		return notFoundError{msg: fmt.Sprintf("vault %q not found", vaultID)}
 	})
 	if err != nil {
 		return model.AppState{}, err
@@ -160,6 +191,7 @@ func (s *Service) SwitchVault(vaultID string) (model.AppState, error) {
 
 // RemoveVault unregisters a vault from YourMind without deleting any files on disk.
 func (s *Service) RemoveVault(vaultID string) (model.AppState, error) {
+	s.mu.Lock()
 	err := s.store.Update(func(cfg *model.AppConfig) error {
 		idx := -1
 		for i, v := range cfg.Vaults {
@@ -169,7 +201,7 @@ func (s *Service) RemoveVault(vaultID string) (model.AppState, error) {
 			}
 		}
 		if idx == -1 {
-			return fmt.Errorf("vault %q not found", vaultID)
+			return notFoundError{msg: fmt.Sprintf("vault %q not found", vaultID)}
 		}
 		cfg.Vaults = append(cfg.Vaults[:idx], cfg.Vaults[idx+1:]...)
 		delete(cfg.LastMapByVault, vaultID)
@@ -182,6 +214,7 @@ func (s *Service) RemoveVault(vaultID string) (model.AppState, error) {
 		}
 		return nil
 	})
+	s.mu.Unlock()
 	if err != nil {
 		return model.AppState{}, err
 	}
@@ -201,7 +234,7 @@ func (s *Service) RenameVault(vaultID, newName string) (model.AppState, error) {
 				return nil
 			}
 		}
-		return fmt.Errorf("vault %q not found", vaultID)
+		return notFoundError{msg: fmt.Sprintf("vault %q not found", vaultID)}
 	})
 	if err != nil {
 		return model.AppState{}, err
@@ -211,26 +244,61 @@ func (s *Service) RenameVault(vaultID, newName string) (model.AppState, error) {
 
 // ListTree scans the vault recursively and returns all folders and .ymind.json maps.
 func (s *Service) ListTree(vaultID string) ([]model.TreeEntry, error) {
-	root, err := s.vaultRoot(vaultID)
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	return s.listTreeLocked(vaultID)
+}
+
+func (s *Service) listTreeLocked(vaultID string) ([]model.TreeEntry, error) {
+	_, r, err := s.openVaultRoot(vaultID)
 	if err != nil {
 		return nil, err
 	}
-	return scanDir(root, "")
+	defer r.Close()
+
+	total := 0
+	return scanDirInRoot(r, "", 0, &total, maxScanDepth, maxScanEntries)
 }
 
-func scanDir(absDir, relPrefix string) ([]model.TreeEntry, error) {
-	dirEntries, err := os.ReadDir(absDir)
+func scanDirInRoot(r *os.Root, relPrefix string, depth int, totalEntries *int, depthCap, entryCap int) ([]model.TreeEntry, error) {
+	if depth >= depthCap || *totalEntries >= entryCap {
+		return []model.TreeEntry{}, nil
+	}
+
+	dirName := "."
+	if relPrefix != "" {
+		dirName = filepath.FromSlash(relPrefix)
+	}
+	dirFile, err := r.Open(dirName)
 	if err != nil {
 		return nil, fmt.Errorf("read directory: %w", err)
 	}
+	dirEntries, err := dirFile.ReadDir(-1)
+	_ = dirFile.Close()
+	if err != nil {
+		return nil, fmt.Errorf("read directory: %w", err)
+	}
+
+	sort.Slice(dirEntries, func(i, j int) bool {
+		li := strings.ToLower(dirEntries[i].Name())
+		lj := strings.ToLower(dirEntries[j].Name())
+		if li != lj {
+			return li < lj
+		}
+		return dirEntries[i].Name() < dirEntries[j].Name()
+	})
 
 	var folders []model.TreeEntry
 	var files []model.TreeEntry
 
 	for _, entry := range dirEntries {
+		if *totalEntries >= entryCap {
+			break
+		}
 		name := entry.Name()
-		// Hide dot-folders (.git, .obsidian, .DS_Store, etc.) and temp atomic files.
-		if strings.HasPrefix(name, ".") || strings.HasSuffix(name, ".tmp") {
+		// Hide dot-folders (.git, .obsidian, .DS_Store, etc.), temp atomic files, and symlinks.
+		if strings.HasPrefix(name, ".") || strings.HasSuffix(strings.ToLower(name), ".tmp") || entry.Type()&os.ModeSymlink != 0 {
 			continue
 		}
 
@@ -240,9 +308,15 @@ func scanDir(absDir, relPrefix string) ([]model.TreeEntry, error) {
 		}
 
 		if entry.IsDir() {
-			children, cerr := scanDir(filepath.Join(absDir, name), rel)
-			if cerr != nil {
-				continue
+			*totalEntries++
+			var children []model.TreeEntry
+			if depth+1 < depthCap && *totalEntries < entryCap {
+				var cerr error
+				children, cerr = scanDirInRoot(r, rel, depth+1, totalEntries, depthCap, entryCap)
+				if cerr != nil {
+					*totalEntries--
+					continue
+				}
 			}
 			folders = append(folders, model.TreeEntry{
 				Name:     name,
@@ -254,8 +328,9 @@ func scanDir(absDir, relPrefix string) ([]model.TreeEntry, error) {
 			continue
 		}
 
-		if strings.HasSuffix(strings.ToLower(name), model.MapFileSuffix) {
-			display := name[:len(name)-len(model.MapFileSuffix)]
+		if entry.Type().IsRegular() && hasMapSuffix(name) {
+			*totalEntries++
+			display := stripMapSuffix(name)
 			updated := ""
 			if info, ierr := entry.Info(); ierr == nil {
 				updated = info.ModTime().UTC().Format(time.RFC3339)
@@ -271,10 +346,20 @@ func scanDir(absDir, relPrefix string) ([]model.TreeEntry, error) {
 	}
 
 	sort.Slice(folders, func(i, j int) bool {
-		return strings.ToLower(folders[i].Name) < strings.ToLower(folders[j].Name)
+		li := strings.ToLower(folders[i].Name)
+		lj := strings.ToLower(folders[j].Name)
+		if li != lj {
+			return li < lj
+		}
+		return folders[i].Name < folders[j].Name
 	})
 	sort.Slice(files, func(i, j int) bool {
-		return strings.ToLower(files[i].Name) < strings.ToLower(files[j].Name)
+		li := strings.ToLower(files[i].Name)
+		lj := strings.ToLower(files[j].Name)
+		if li != lj {
+			return li < lj
+		}
+		return files[i].Name < files[j].Name
 	})
 
 	result := make([]model.TreeEntry, 0, len(folders)+len(files))
@@ -285,26 +370,59 @@ func scanDir(absDir, relPrefix string) ([]model.TreeEntry, error) {
 
 // CreateFolder creates a new folder inside the specified parent folder ("" for vault root).
 func (s *Service) CreateFolder(vaultID, parentRel, folderName string) (string, error) {
-	root, err := s.vaultRoot(vaultID)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	_, r, err := s.openVaultRoot(vaultID)
 	if err != nil {
 		return "", err
 	}
+	defer r.Close()
+
 	cleanName, err := sanitiseSegment(folderName)
 	if err != nil {
 		return "", err
 	}
-	rel := cleanName
-	if strings.TrimSpace(parentRel) != "" {
-		rel = path.Join(normaliseRelPath(parentRel), cleanName)
-	}
-	abs, err := resolveSafePath(root, rel)
+
+	normParent, err := normaliseRelPath(parentRel)
 	if err != nil {
 		return "", err
 	}
-	if _, err := os.Stat(abs); err == nil {
-		return "", fmt.Errorf("folder %q already exists", cleanName)
+	if normParent != "" {
+		if err := checkNoSymlinksInRoot(r, normParent); err != nil {
+			return "", err
+		}
+		pInfo, err := r.Lstat(filepath.FromSlash(normParent))
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return "", notFoundError{msg: fmt.Sprintf("parent folder %q not found", normParent)}
+			}
+			return "", fmt.Errorf("inspect parent folder: %w", err)
+		}
+		if pInfo.Mode()&os.ModeSymlink != 0 {
+			return "", errors.New("parent folder cannot be a symbolic link")
+		}
+		if !pInfo.IsDir() {
+			return "", errors.New("parent path is not a folder")
+		}
 	}
-	if err := os.MkdirAll(abs, 0o755); err != nil {
+
+	rel := cleanName
+	if normParent != "" {
+		rel = path.Join(normParent, cleanName)
+	}
+	if err := checkNoSymlinksInRoot(r, rel); err != nil {
+		return "", err
+	}
+	if _, err := r.Lstat(filepath.FromSlash(rel)); err == nil {
+		return "", conflictError{msg: fmt.Sprintf("folder %q already exists", cleanName)}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("check folder: %w", err)
+	}
+	if err := r.Mkdir(filepath.FromSlash(rel), 0o755); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return "", conflictError{msg: fmt.Sprintf("folder %q already exists", cleanName)}
+		}
 		return "", fmt.Errorf("create folder: %w", err)
 	}
 	return rel, nil
@@ -313,12 +431,32 @@ func (s *Service) CreateFolder(vaultID, parentRel, folderName string) (string, e
 // CreateMap creates a new mind map file inside folderRel ("" for vault root).
 // If initial is nil, a fresh default map is created; otherwise the supplied map is saved.
 func (s *Service) CreateMap(vaultID, folderRel, title string, initial *model.MindMap) (model.OpenMapResponse, error) {
-	root, err := s.vaultRoot(vaultID)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.createMapLocked(vaultID, folderRel, title, initial)
+}
+
+func (s *Service) createMapLocked(vaultID, folderRel, title string, initial *model.MindMap) (model.OpenMapResponse, error) {
+	resolvedID, r, err := s.openVaultRoot(vaultID)
 	if err != nil {
 		return model.OpenMapResponse{}, err
 	}
+	defer r.Close()
 
-	displayTitle := strings.TrimSpace(title)
+	parentRel, err := normaliseRelPath(folderRel)
+	if err != nil {
+		return model.OpenMapResponse{}, err
+	}
+	if err := checkNoSymlinksInRoot(r, parentRel); err != nil {
+		return model.OpenMapResponse{}, err
+	}
+
+	rawTitle := strings.TrimSpace(title)
+	if rawTitle == "" && initial != nil {
+		rawTitle = strings.TrimSpace(initial.Title)
+	}
+	displayTitle := strings.TrimSpace(stripAllMapSuffixes(rawTitle))
 	if displayTitle == "" {
 		displayTitle = "Untitled map"
 	}
@@ -327,35 +465,11 @@ func (s *Service) CreateMap(vaultID, folderRel, title string, initial *model.Min
 	if err != nil {
 		safeBase = "Untitled map"
 	}
-
-	parentRel := normaliseRelPath(folderRel)
-	parentAbs, err := resolveSafePath(root, parentRel)
-	if err != nil {
-		return model.OpenMapResponse{}, err
-	}
-	if err := os.MkdirAll(parentAbs, 0o755); err != nil {
-		return model.OpenMapResponse{}, fmt.Errorf("ensure parent folder: %w", err)
-	}
-
-	// Ensure unique filename within the target folder.
-	fileName := safeBase + model.MapFileSuffix
-	relPath := fileName
-	if parentRel != "" {
-		relPath = path.Join(parentRel, fileName)
-	}
-	absPath, err := resolveSafePath(root, relPath)
-	if err != nil {
-		return model.OpenMapResponse{}, err
-	}
-	for n := 2; fileExists(absPath); n++ {
-		fileName = fmt.Sprintf("%s %d%s", safeBase, n, model.MapFileSuffix)
-		relPath = fileName
-		if parentRel != "" {
-			relPath = path.Join(parentRel, fileName)
-		}
-		absPath, err = resolveSafePath(root, relPath)
-		if err != nil {
-			return model.OpenMapResponse{}, err
+	if stripped := stripAllMapSuffixes(safeBase); stripped != safeBase {
+		if resanitised, serr := sanitiseSegment(stripped); serr == nil {
+			safeBase = resanitised
+		} else {
+			safeBase = "Untitled map"
 		}
 	}
 
@@ -376,12 +490,6 @@ func (s *Service) CreateMap(vaultID, folderRel, title string, initial *model.Min
 			doc.CreatedAt = now
 		}
 		doc.UpdatedAt = now
-		if doc.Settings.Layout == "" {
-			doc.Settings = model.DefaultMapSettings()
-		}
-		if doc.Root == nil {
-			doc.Root = &model.Node{ID: "root", Text: doc.Title, Children: []*model.Node{}}
-		}
 	} else {
 		doc = model.MindMap{
 			Version:   model.CurrentSchemaVersion,
@@ -398,10 +506,54 @@ func (s *Service) CreateMap(vaultID, folderRel, title string, initial *model.Min
 		}
 	}
 
-	if err := writeMapAtomic(absPath, doc); err != nil {
+	// Validate and normalise before touching the filesystem.
+	doc, err = normaliseMindMap(doc, displayTitle, false)
+	if err != nil {
 		return model.OpenMapResponse{}, err
 	}
-	s.rememberLastMap(vaultID, relPath)
+
+	if err := ensureDirInRoot(r, parentRel); err != nil {
+		return model.OpenMapResponse{}, fmt.Errorf("ensure parent folder: %w", err)
+	}
+
+	// Ensure unique filename within the target folder.
+	fileName := safeBase + model.MapFileSuffix
+	relPath := fileName
+	if parentRel != "" {
+		relPath = path.Join(parentRel, fileName)
+	}
+	suffixNum := 0
+	for n := 2; ; n++ {
+		_, lerr := r.Lstat(filepath.FromSlash(relPath))
+		if errors.Is(lerr, os.ErrNotExist) {
+			break
+		}
+		if lerr != nil {
+			return model.OpenMapResponse{}, fmt.Errorf("check map path: %w", lerr)
+		}
+		if n > maxDedupAttempts {
+			return model.OpenMapResponse{}, errors.New("could not find unique map filename")
+		}
+		suffixNum = n
+		fileName = fmt.Sprintf("%s %d%s", safeBase, n, model.MapFileSuffix)
+		relPath = fileName
+		if parentRel != "" {
+			relPath = path.Join(parentRel, fileName)
+		}
+	}
+
+	// Keep doc.Title (and default root text) synced if filename deduplication appended " N".
+	if suffixNum > 0 {
+		doc.Title = fmt.Sprintf("%s %d", strings.TrimSpace(doc.Title), suffixNum)
+		if initial == nil && doc.Root != nil {
+			doc.Root.Text = doc.Title
+		}
+	}
+
+	if err := writeMapAtomicInRoot(r, relPath, doc); err != nil {
+		return model.OpenMapResponse{}, err
+	}
+	s.rememberLastMap(resolvedID, relPath)
 
 	return model.OpenMapResponse{
 		Path: relPath,
@@ -411,16 +563,34 @@ func (s *Service) CreateMap(vaultID, folderRel, title string, initial *model.Min
 
 // ReadMap loads a .ymind.json mind map from the active vault.
 func (s *Service) ReadMap(vaultID, relPath string) (model.OpenMapResponse, error) {
-	root, err := s.vaultRoot(vaultID)
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	return s.readMapLocked(vaultID, relPath, true)
+}
+
+func (s *Service) readMapLocked(vaultID, relPath string, rememberLast bool) (model.OpenMapResponse, error) {
+	resolvedID, r, err := s.openVaultRoot(vaultID)
 	if err != nil {
 		return model.OpenMapResponse{}, err
 	}
-	norm := normaliseRelPath(relPath)
-	absPath, err := resolveSafePath(root, norm)
+	defer r.Close()
+
+	norm, err := normaliseRelPath(relPath)
 	if err != nil {
 		return model.OpenMapResponse{}, err
 	}
-	raw, err := os.ReadFile(absPath)
+	if norm == "" {
+		return model.OpenMapResponse{}, errors.New("map path cannot be empty")
+	}
+	if !hasMapSuffix(norm) {
+		return model.OpenMapResponse{}, errors.New("map path must end with " + model.MapFileSuffix)
+	}
+	if err := checkNoSymlinksInRoot(r, norm); err != nil {
+		return model.OpenMapResponse{}, err
+	}
+
+	raw, err := readFileLimited(r, norm, maxMapFileBytes)
 	if err != nil {
 		return model.OpenMapResponse{}, fmt.Errorf("read map: %w", err)
 	}
@@ -428,89 +598,164 @@ func (s *Service) ReadMap(vaultID, relPath string) (model.OpenMapResponse, error
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		return model.OpenMapResponse{}, fmt.Errorf("parse map json: %w", err)
 	}
-	if doc.Version == 0 {
-		doc.Version = model.CurrentSchemaVersion
+	doc, err = normaliseMindMap(doc, stripMapSuffix(path.Base(norm)), false)
+	if err != nil {
+		return model.OpenMapResponse{}, err
 	}
-	if doc.Settings.Layout == "" {
-		doc.Settings = model.DefaultMapSettings()
+	if rememberLast {
+		s.rememberLastMap(resolvedID, norm)
 	}
-	if doc.Settings.LineStyle == "" {
-		doc.Settings.LineStyle = "curved"
-	}
-	if doc.Settings.Theme == "" {
-		doc.Settings.Theme = "mint"
-	}
-	if doc.Settings.Font == "" {
-		doc.Settings.Font = "inter"
-	}
-	if doc.Settings.Background == "" {
-		doc.Settings.Background = "dots"
-	}
-	if doc.Root == nil {
-		doc.Root = &model.Node{ID: "root", Text: doc.Title, Children: []*model.Node{}}
-	}
-	s.rememberLastMap(vaultID, norm)
 	return model.OpenMapResponse{Path: norm, Map: doc}, nil
 }
 
 // SaveMap writes a mind map atomically to its .ymind.json file inside the vault.
 func (s *Service) SaveMap(vaultID, relPath string, doc model.MindMap) (model.MindMap, error) {
-	root, err := s.vaultRoot(vaultID)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	resolvedID, r, err := s.openVaultRoot(vaultID)
 	if err != nil {
 		return model.MindMap{}, err
 	}
-	norm := normaliseRelPath(relPath)
-	if !strings.HasSuffix(strings.ToLower(norm), model.MapFileSuffix) {
+	defer r.Close()
+
+	norm, err := normaliseRelPath(relPath)
+	if err != nil {
+		return model.MindMap{}, err
+	}
+	if norm == "" {
+		return model.MindMap{}, errors.New("map path cannot be empty")
+	}
+	if !hasMapSuffix(norm) {
 		return model.MindMap{}, errors.New("map path must end with " + model.MapFileSuffix)
 	}
-	absPath, err := resolveSafePath(root, norm)
-	if err != nil {
+	if err := checkNoSymlinksInRoot(r, norm); err != nil {
 		return model.MindMap{}, err
 	}
-	if err := os.MkdirAll(filepath.Dir(absPath), 0o755); err != nil {
-		return model.MindMap{}, fmt.Errorf("ensure folder: %w", err)
+
+	// Ensure parent folder exists and is a real directory (do not resurrect deleted folders).
+	parentRel := path.Dir(norm)
+	if parentRel != "." && parentRel != "" {
+		pInfo, perr := r.Lstat(filepath.FromSlash(parentRel))
+		if perr != nil {
+			if errors.Is(perr, os.ErrNotExist) {
+				return model.MindMap{}, notFoundError{msg: fmt.Sprintf("parent folder %q not found", parentRel)}
+			}
+			return model.MindMap{}, fmt.Errorf("inspect parent folder: %w", perr)
+		}
+		if pInfo.Mode()&os.ModeSymlink != 0 {
+			return model.MindMap{}, errors.New("parent folder cannot be a symbolic link")
+		}
+		if !pInfo.IsDir() {
+			return model.MindMap{}, errors.New("parent path is not a folder")
+		}
 	}
+
+	if fi, serr := r.Lstat(filepath.FromSlash(norm)); serr == nil {
+		if fi.Mode()&os.ModeSymlink != 0 {
+			return model.MindMap{}, errors.New("refusing to write through symbolic link")
+		}
+		if fi.IsDir() {
+			return model.MindMap{}, errors.New("cannot save map over a directory")
+		}
+	} else if !errors.Is(serr, os.ErrNotExist) {
+		return model.MindMap{}, fmt.Errorf("inspect map path: %w", serr)
+	}
+
 	now := time.Now().UTC().Format(time.RFC3339)
-	if doc.Version == 0 {
-		doc.Version = model.CurrentSchemaVersion
+	if doc.ID == "" {
+		doc.ID = "map_" + shortID()
 	}
 	if doc.CreatedAt == "" {
 		doc.CreatedAt = now
 	}
 	doc.UpdatedAt = now
-	if err := writeMapAtomic(absPath, doc); err != nil {
+
+	cleanDoc, err := normaliseMindMap(doc, stripMapSuffix(path.Base(norm)), true)
+	if err != nil {
 		return model.MindMap{}, err
 	}
-	s.rememberLastMap(vaultID, norm)
-	return doc, nil
+
+	if err := writeMapAtomicInRoot(r, norm, cleanDoc); err != nil {
+		return model.MindMap{}, err
+	}
+	s.rememberLastMap(resolvedID, norm)
+	return cleanDoc, nil
 }
 
 // RenameEntry renames a folder or mind map file within its current parent folder.
 // For map files, the .ymind.json suffix is automatically preserved and the internal Title updated.
 func (s *Service) RenameEntry(vaultID, relPath, newName string) (string, error) {
-	root, err := s.vaultRoot(vaultID)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	resolvedID, r, err := s.openVaultRoot(vaultID)
 	if err != nil {
 		return "", err
 	}
-	normOld := normaliseRelPath(relPath)
-	oldAbs, err := resolveSafePath(root, normOld)
+	defer r.Close()
+
+	normOld, err := normaliseRelPath(relPath)
 	if err != nil {
 		return "", err
 	}
-	info, err := os.Stat(oldAbs)
+	if normOld == "" {
+		return "", errors.New("cannot rename vault root")
+	}
+	if err := checkNoSymlinksInRoot(r, normOld); err != nil {
+		return "", err
+	}
+
+	oldInfo, err := r.Lstat(filepath.FromSlash(normOld))
 	if err != nil {
 		return "", fmt.Errorf("source entry not found: %w", err)
 	}
-
-	cleanName, err := sanitiseSegment(newName)
-	if err != nil {
-		return "", err
+	if oldInfo.Mode()&os.ModeSymlink != 0 {
+		return "", errors.New("cannot rename symbolic link")
+	}
+	if !oldInfo.IsDir() && !hasMapSuffix(normOld) {
+		return "", errors.New("only folders and " + model.MapFileSuffix + " files can be renamed")
 	}
 
-	targetName := cleanName
-	if !info.IsDir() {
-		if !strings.HasSuffix(strings.ToLower(targetName), model.MapFileSuffix) {
-			targetName += model.MapFileSuffix
+	var targetName string
+	var displayName string
+	if oldInfo.IsDir() {
+		cleanName, err := sanitiseSegment(newName)
+		if err != nil {
+			return "", err
+		}
+		targetName = cleanName
+		displayName = cleanName
+	} else {
+		trimmed := strings.TrimSpace(newName)
+		if hasMapSuffix(trimmed) {
+			rawStem := stripAllMapSuffixes(trimmed)
+			rawSuffix := trimmed[len(trimmed)-len(model.MapFileSuffix):]
+			cleanStem, err := sanitiseSegment(rawStem)
+			if err != nil {
+				return "", err
+			}
+			if stripped := stripAllMapSuffixes(cleanStem); stripped != cleanStem {
+				cleanStem, err = sanitiseSegment(stripped)
+				if err != nil {
+					return "", err
+				}
+			}
+			targetName = cleanStem + rawSuffix
+			displayName = cleanStem
+		} else {
+			cleanStem, err := sanitiseSegment(trimmed)
+			if err != nil {
+				return "", err
+			}
+			if stripped := stripAllMapSuffixes(cleanStem); stripped != cleanStem {
+				cleanStem, err = sanitiseSegment(stripped)
+				if err != nil {
+					return "", err
+				}
+			}
+			targetName = cleanStem + model.MapFileSuffix
+			displayName = cleanStem
 		}
 	}
 
@@ -523,65 +768,115 @@ func (s *Service) RenameEntry(vaultID, relPath, newName string) (string, error) 
 		return normOld, nil
 	}
 
-	newAbs, err := resolveSafePath(root, normNew)
-	if err != nil {
+	if _, err := normaliseRelPath(normNew); err != nil {
 		return "", err
 	}
-	if _, err := os.Stat(newAbs); err == nil {
-		return "", fmt.Errorf("%q already exists in this folder", cleanName)
+	if err := checkNoSymlinksInRoot(r, normNew); err != nil {
+		return "", err
 	}
-	if err := os.Rename(oldAbs, newAbs); err != nil {
+
+	if dstInfo, statErr := r.Lstat(filepath.FromSlash(normNew)); statErr == nil {
+		// Allow case-only renames on case-insensitive filesystems when both paths refer to the exact same file.
+		if !(strings.EqualFold(normOld, normNew) && os.SameFile(oldInfo, dstInfo)) {
+			return "", conflictError{msg: fmt.Sprintf("%q already exists in this folder", displayName)}
+		}
+	} else if !errors.Is(statErr, os.ErrNotExist) {
+		return "", fmt.Errorf("check destination entry: %w", statErr)
+	}
+
+	if err := r.Rename(filepath.FromSlash(normOld), filepath.FromSlash(normNew)); err != nil {
 		return "", fmt.Errorf("rename entry: %w", err)
 	}
 
 	// Keep the embedded map title in sync when renaming a map file.
-	if !info.IsDir() && strings.HasSuffix(strings.ToLower(normNew), model.MapFileSuffix) {
-		if raw, rerr := os.ReadFile(newAbs); rerr == nil {
+	if !oldInfo.IsDir() && hasMapSuffix(normNew) {
+		if raw, rerr := readFileLimited(r, normNew, maxMapFileBytes); rerr == nil {
 			var doc model.MindMap
 			if json.Unmarshal(raw, &doc) == nil {
-				doc.Title = strings.TrimSuffix(targetName, model.MapFileSuffix)
+				doc.Title = stripMapSuffix(targetName)
 				doc.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
-				_ = writeMapAtomic(newAbs, doc)
+				if normalised, nerr := normaliseMindMap(doc, doc.Title, false); nerr == nil {
+					_ = writeMapAtomicInRoot(r, normNew, normalised)
+				}
 			}
 		}
 	}
 
-	s.remapLastMapPrefix(vaultID, normOld, normNew)
+	s.remapLastMapPrefix(resolvedID, normOld, normNew)
 	return normNew, nil
 }
 
 // MoveEntry moves a folder or mind map file into targetFolderRel ("" for vault root).
 func (s *Service) MoveEntry(vaultID, sourceRel, targetFolderRel string) (string, error) {
-	root, err := s.vaultRoot(vaultID)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	resolvedID, r, err := s.openVaultRoot(vaultID)
 	if err != nil {
 		return "", err
 	}
-	normSrc := normaliseRelPath(sourceRel)
-	normTargetDir := normaliseRelPath(targetFolderRel)
+	defer r.Close()
+
+	normSrc, err := normaliseRelPath(sourceRel)
+	if err != nil {
+		return "", err
+	}
 	if normSrc == "" {
 		return "", errors.New("cannot move vault root")
 	}
 
-	srcAbs, err := resolveSafePath(root, normSrc)
+	normTargetDir, err := normaliseRelPath(targetFolderRel)
 	if err != nil {
 		return "", err
 	}
-	info, err := os.Stat(srcAbs)
+
+	if err := checkNoSymlinksInRoot(r, normSrc); err != nil {
+		return "", err
+	}
+	if err := checkNoSymlinksInRoot(r, normTargetDir); err != nil {
+		return "", err
+	}
+
+	srcInfo, err := r.Lstat(filepath.FromSlash(normSrc))
 	if err != nil {
 		return "", fmt.Errorf("source not found: %w", err)
 	}
-
-	// Prevent moving a folder inside itself or its descendants.
-	if info.IsDir() && (normTargetDir == normSrc || strings.HasPrefix(normTargetDir, normSrc+"/")) {
-		return "", errors.New("cannot move a folder into itself")
+	if srcInfo.Mode()&os.ModeSymlink != 0 {
+		return "", errors.New("cannot move symbolic link")
+	}
+	if !srcInfo.IsDir() && !hasMapSuffix(normSrc) {
+		return "", errors.New("only folders and " + model.MapFileSuffix + " files can be moved")
 	}
 
-	dstDirAbs, err := resolveSafePath(root, normTargetDir)
-	if err != nil {
-		return "", err
+	// Validate destination folder exists and is a directory (do not silently create missing folders).
+	if normTargetDir != "" {
+		dstDirInfo, derr := r.Lstat(filepath.FromSlash(normTargetDir))
+		if derr != nil {
+			if errors.Is(derr, os.ErrNotExist) {
+				return "", notFoundError{msg: fmt.Sprintf("destination folder %q not found", normTargetDir)}
+			}
+			return "", fmt.Errorf("inspect destination folder: %w", derr)
+		}
+		if dstDirInfo.Mode()&os.ModeSymlink != 0 {
+			return "", errors.New("destination folder cannot be a symbolic link")
+		}
+		if !dstDirInfo.IsDir() {
+			return "", errors.New("destination path is not a folder")
+		}
 	}
-	if err := os.MkdirAll(dstDirAbs, 0o755); err != nil {
-		return "", fmt.Errorf("create destination folder: %w", err)
+
+	// Prevent moving a folder inside itself or its descendants (including case-insensitive FS aliases).
+	if srcInfo.IsDir() && normTargetDir != "" {
+		if normTargetDir == normSrc || strings.HasPrefix(normTargetDir, normSrc+"/") {
+			return "", errors.New("cannot move a folder into itself")
+		}
+		parts := strings.Split(normTargetDir, "/")
+		for i := range parts {
+			prefix := strings.Join(parts[:i+1], "/")
+			if pInfo, perr := r.Lstat(filepath.FromSlash(prefix)); perr == nil && os.SameFile(srcInfo, pInfo) {
+				return "", errors.New("cannot move a folder into itself")
+			}
+		}
 	}
 
 	baseName := path.Base(normSrc)
@@ -593,24 +888,33 @@ func (s *Service) MoveEntry(vaultID, sourceRel, targetFolderRel string) (string,
 		return normSrc, nil
 	}
 
-	dstAbs, err := resolveSafePath(root, normDst)
-	if err != nil {
+	if err := checkNoSymlinksInRoot(r, normDst); err != nil {
 		return "", err
 	}
-	if _, err := os.Stat(dstAbs); err == nil {
-		return "", fmt.Errorf("an item named %q already exists in the destination folder", baseName)
+
+	if dstInfo, statErr := r.Lstat(filepath.FromSlash(normDst)); statErr == nil {
+		if strings.EqualFold(normDst, normSrc) && os.SameFile(srcInfo, dstInfo) {
+			return normSrc, nil
+		}
+		return "", conflictError{msg: fmt.Sprintf("an item named %q already exists in the destination folder", baseName)}
+	} else if !errors.Is(statErr, os.ErrNotExist) {
+		return "", fmt.Errorf("check destination: %w", statErr)
 	}
-	if err := os.Rename(srcAbs, dstAbs); err != nil {
+
+	if err := r.Rename(filepath.FromSlash(normSrc), filepath.FromSlash(normDst)); err != nil {
 		return "", fmt.Errorf("move entry: %w", err)
 	}
 
-	s.remapLastMapPrefix(vaultID, normSrc, normDst)
+	s.remapLastMapPrefix(resolvedID, normSrc, normDst)
 	return normDst, nil
 }
 
 // DuplicateMap copies an existing mind map into the same folder with a unique name.
 func (s *Service) DuplicateMap(vaultID, sourceRel string) (model.OpenMapResponse, error) {
-	loaded, err := s.ReadMap(vaultID, sourceRel)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	loaded, err := s.readMapLocked(vaultID, sourceRel, false)
 	if err != nil {
 		return model.OpenMapResponse{}, err
 	}
@@ -620,108 +924,67 @@ func (s *Service) DuplicateMap(vaultID, sourceRel string) (model.OpenMapResponse
 	}
 	baseTitle := loaded.Map.Title
 	if strings.TrimSpace(baseTitle) == "" {
-		baseTitle = strings.TrimSuffix(path.Base(loaded.Path), model.MapFileSuffix)
+		baseTitle = stripMapSuffix(path.Base(loaded.Path))
 	}
 	copyTitle := baseTitle + " (Copy)"
 	copyDoc := loaded.Map
 	copyDoc.ID = "map_" + shortID()
 	copyDoc.Title = copyTitle
 	copyDoc.CreatedAt = time.Now().UTC().Format(time.RFC3339)
-	return s.CreateMap(vaultID, parent, copyTitle, &copyDoc)
+	return s.createMapLocked(vaultID, parent, copyTitle, &copyDoc)
 }
 
 // DeleteEntry removes a file or folder (recursively) inside the vault.
 func (s *Service) DeleteEntry(vaultID, relPath string) error {
-	root, err := s.vaultRoot(vaultID)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	resolvedID, r, err := s.openVaultRoot(vaultID)
 	if err != nil {
 		return err
 	}
-	norm := normaliseRelPath(relPath)
+	defer r.Close()
+
+	norm, err := normaliseRelPath(relPath)
+	if err != nil {
+		return err
+	}
 	if norm == "" {
 		return errors.New("cannot delete vault root")
 	}
-	abs, err := resolveSafePath(root, norm)
-	if err != nil {
+	if err := checkNoSymlinksInRoot(r, norm); err != nil {
 		return err
 	}
-	if err := os.RemoveAll(abs); err != nil {
+
+	info, err := r.Lstat(filepath.FromSlash(norm))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return notFoundError{msg: fmt.Sprintf("entry %q not found", norm)}
+		}
+		return fmt.Errorf("inspect entry: %w", err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return errors.New("cannot delete symbolic link")
+	}
+	if !info.IsDir() && !hasMapSuffix(norm) {
+		return errors.New("only folders and " + model.MapFileSuffix + " files can be deleted")
+	}
+
+	if err := r.RemoveAll(filepath.FromSlash(norm)); err != nil {
 		return fmt.Errorf("delete entry: %w", err)
 	}
+
 	_ = s.store.Update(func(cfg *model.AppConfig) error {
-		last := cfg.LastMapByVault[vaultID]
+		last := cfg.LastMapByVault[resolvedID]
 		if last == norm || strings.HasPrefix(last, norm+"/") {
-			delete(cfg.LastMapByVault, vaultID)
+			delete(cfg.LastMapByVault, resolvedID)
 		}
 		return nil
 	})
 	return nil
 }
 
-// BrowseLocalDirs lists subdirectories of a local OS path so the web vault picker
-// can navigate folders on disk without needing a browser-restricted file dialog.
-func (s *Service) BrowseLocalDirs(rawPath string) (model.DirListing, error) {
-	target := strings.TrimSpace(rawPath)
-	if target == "" {
-		var err error
-		target, err = os.UserHomeDir()
-		if err != nil {
-			target = string(filepath.Separator)
-		}
-	}
-	cleaned, err := normaliseLocalDir(target)
-	if err != nil {
-		return model.DirListing{}, err
-	}
-	dirEntries, err := os.ReadDir(cleaned)
-	if err != nil {
-		return model.DirListing{}, fmt.Errorf("cannot browse %q: %w", cleaned, err)
-	}
-
-	var entries []model.DirEntry
-	for _, de := range dirEntries {
-		if !de.IsDir() || strings.HasPrefix(de.Name(), ".") {
-			continue
-		}
-		subPath := filepath.Join(cleaned, de.Name())
-		entries = append(entries, model.DirEntry{
-			Name:    de.Name(),
-			Path:    subPath,
-			HasMaps: dirHasMaps(subPath),
-		})
-	}
-	sort.Slice(entries, func(i, j int) bool {
-		return strings.ToLower(entries[i].Name) < strings.ToLower(entries[j].Name)
-	})
-
-	parent := filepath.Dir(cleaned)
-	if parent == cleaned {
-		parent = ""
-	}
-	return model.DirListing{
-		Path:    cleaned,
-		Parent:  parent,
-		Entries: entries,
-	}, nil
-}
-
-// CreateLocalDir creates a folder at the given OS path (for creating a brand-new vault directory).
-func (s *Service) CreateLocalDir(parentPath, folderName string) (string, error) {
-	parentClean, err := normaliseLocalDir(parentPath)
-	if err != nil {
-		return "", err
-	}
-	seg, err := sanitiseSegment(folderName)
-	if err != nil {
-		return "", err
-	}
-	full := filepath.Join(parentClean, seg)
-	if err := os.MkdirAll(full, 0o755); err != nil {
-		return "", fmt.Errorf("create directory: %w", err)
-	}
-	return full, nil
-}
-
-func (s *Service) seedWelcomeMaps(vaultID string) error {
+func (s *Service) seedWelcomeMapsLocked(vaultID string) error {
 	now := time.Now().UTC().Format(time.RFC3339)
 
 	welcome := &model.MindMap{
@@ -781,7 +1044,8 @@ func (s *Service) seedWelcomeMaps(vaultID string) error {
 		},
 	}
 
-	if _, err := s.CreateMap(vaultID, "Getting Started", "Welcome to YourMind", welcome); err != nil {
+	welcomeCreated, err := s.createMapLocked(vaultID, "Getting Started", "Welcome to YourMind", welcome)
+	if err != nil {
 		return err
 	}
 
@@ -830,13 +1094,13 @@ func (s *Service) seedWelcomeMaps(vaultID string) error {
 			},
 		},
 	}
-	_, _ = s.CreateMap(vaultID, "Projects", "Project Plan", roadmap)
-	// Point last opened map back to Welcome map.
-	s.rememberLastMap(vaultID, "Getting Started/Welcome to YourMind.ymind.json")
+	_, _ = s.createMapLocked(vaultID, "Projects", "Project Plan", roadmap)
+	// Point last opened map back to the actual Welcome map path.
+	s.rememberLastMap(vaultID, welcomeCreated.Path)
 	return nil
 }
 
-func (s *Service) vaultRoot(vaultID string) (string, error) {
+func (s *Service) resolveVault(vaultID string) (string, string, error) {
 	cfg := s.store.Snapshot()
 	if vaultID == "" {
 		vaultID = cfg.ActiveVaultID
@@ -844,26 +1108,47 @@ func (s *Service) vaultRoot(vaultID string) (string, error) {
 	for _, v := range cfg.Vaults {
 		if v.ID == vaultID {
 			if !dirExists(v.Path) {
-				return "", fmt.Errorf("vault folder %q does not exist on disk", v.Path)
+				return "", "", fmt.Errorf("vault folder %q does not exist on disk", v.Path)
 			}
-			return filepath.Clean(v.Path), nil
+			return v.ID, canonicaliseExistingDir(v.Path), nil
 		}
 	}
-	return "", errors.New("no active vault selected")
+	return "", "", errors.New("no active vault selected")
+}
+
+func (s *Service) openVaultRoot(vaultID string) (string, *os.Root, error) {
+	resolvedID, rootPath, err := s.resolveVault(vaultID)
+	if err != nil {
+		return "", nil, err
+	}
+	r, err := os.OpenRoot(rootPath)
+	if err != nil {
+		return "", nil, fmt.Errorf("open vault root: %w", err)
+	}
+	return resolvedID, r, nil
 }
 
 func (s *Service) rememberLastMap(vaultID, relPath string) {
+	snap := s.store.Snapshot()
+	id := vaultID
+	if id == "" {
+		id = snap.ActiveVaultID
+	}
+	if id == "" || !hasVaultID(snap.Vaults, id) || snap.LastMapByVault[id] == relPath {
+		return
+	}
 	_ = s.store.Update(func(cfg *model.AppConfig) error {
-		id := vaultID
-		if id == "" {
-			id = cfg.ActiveVaultID
+		targetID := vaultID
+		if targetID == "" {
+			targetID = cfg.ActiveVaultID
 		}
-		if id != "" {
-			if cfg.LastMapByVault == nil {
-				cfg.LastMapByVault = map[string]string{}
-			}
-			cfg.LastMapByVault[id] = relPath
+		if targetID == "" || !hasVaultID(cfg.Vaults, targetID) {
+			return nil
 		}
+		if cfg.LastMapByVault == nil {
+			cfg.LastMapByVault = map[string]string{}
+		}
+		cfg.LastMapByVault[targetID] = relPath
 		return nil
 	})
 }
@@ -884,29 +1169,322 @@ func (s *Service) remapLastMapPrefix(vaultID, oldRel, newRel string) {
 	})
 }
 
-func writeMapAtomic(absPath string, doc model.MindMap) error {
+func hasVaultID(vaults []model.VaultInfo, id string) bool {
+	for _, v := range vaults {
+		if v.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+func readFileLimited(r *os.Root, relPath string, maxBytes int64) ([]byte, error) {
+	f, err := r.Open(filepath.FromSlash(relPath))
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if info.IsDir() {
+		return nil, errors.New("path is a directory, not a file")
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errors.New("path is not a regular file")
+	}
+	if info.Size() > maxBytes {
+		return nil, fmt.Errorf("file exceeds maximum allowed size of %d bytes", maxBytes)
+	}
+
+	raw, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(raw)) > maxBytes {
+		return nil, fmt.Errorf("file exceeds maximum allowed size of %d bytes", maxBytes)
+	}
+	return raw, nil
+}
+
+func writeMapAtomicInRoot(r *os.Root, relPath string, doc model.MindMap) error {
 	raw, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
 		return fmt.Errorf("encode map json: %w", err)
 	}
 	raw = append(raw, '\n')
-	tmp := absPath + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o644); err != nil {
+
+	dirRel := path.Dir(relPath)
+	var f *os.File
+	var tmpRel string
+	for attempt := 0; attempt < 32; attempt++ {
+		tmpName := fmt.Sprintf(".ymind-%s.tmp", randHex(8))
+		if dirRel == "." || dirRel == "" {
+			tmpRel = tmpName
+		} else {
+			tmpRel = path.Join(dirRel, tmpName)
+		}
+		var oerr error
+		f, oerr = r.OpenFile(filepath.FromSlash(tmpRel), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if oerr == nil {
+			break
+		}
+		if !errors.Is(oerr, os.ErrExist) {
+			return fmt.Errorf("create temp map file: %w", oerr)
+		}
+	}
+	if f == nil {
+		return errors.New("create temp map file: could not allocate unique temp filename")
+	}
+
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = r.Remove(filepath.FromSlash(tmpRel))
+		}
+	}()
+
+	if _, err := f.Write(raw); err != nil {
+		_ = f.Close()
 		return fmt.Errorf("write temp map file: %w", err)
 	}
-	if err := os.Rename(tmp, absPath); err != nil {
-		_ = os.Remove(tmp)
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("sync temp map file: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("close temp map file: %w", err)
+	}
+	if err := r.Rename(filepath.FromSlash(tmpRel), filepath.FromSlash(relPath)); err != nil {
 		return fmt.Errorf("commit map file: %w", err)
+	}
+	cleanup = false
+	return nil
+}
+
+func checkNoSymlinksInRoot(r *os.Root, normRel string) error {
+	if normRel == "" {
+		return nil
+	}
+	parts := strings.Split(normRel, "/")
+	for i := range parts {
+		prefix := strings.Join(parts[:i+1], "/")
+		fi, err := r.Lstat(filepath.FromSlash(prefix))
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("invalid path %q: %w", normRel, err)
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			return errors.New("symbolic links inside vault are not allowed")
+		}
 	}
 	return nil
 }
 
+func ensureDirInRoot(r *os.Root, dirRel string) error {
+	if dirRel == "" {
+		return nil
+	}
+	parts := strings.Split(dirRel, "/")
+	for i := range parts {
+		prefix := strings.Join(parts[:i+1], "/")
+		osPrefix := filepath.FromSlash(prefix)
+		fi, err := r.Lstat(osPrefix)
+		if errors.Is(err, os.ErrNotExist) {
+			if mkErr := r.Mkdir(osPrefix, 0o755); mkErr != nil {
+				return mkErr
+			}
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			return errors.New("symbolic links inside vault are not allowed")
+		}
+		if !fi.IsDir() {
+			return errors.New("parent path is not a folder")
+		}
+	}
+	return nil
+}
+
+func normaliseMindMap(doc model.MindMap, fallbackTitle string, rejectNilRoot bool) (model.MindMap, error) {
+	if doc.Version <= 0 {
+		doc.Version = model.CurrentSchemaVersion
+	}
+	normaliseSettings(&doc.Settings)
+
+	if doc.Root == nil {
+		if rejectNilRoot {
+			return model.MindMap{}, errors.New("map root node is required")
+		}
+		rootText := strings.TrimSpace(doc.Title)
+		if rootText == "" {
+			rootText = strings.TrimSpace(fallbackTitle)
+		}
+		if rootText == "" {
+			rootText = "Untitled map"
+		}
+		doc.Root = &model.Node{
+			ID:       "root",
+			Text:     rootText,
+			Children: []*model.Node{},
+		}
+	}
+
+	nodeCount := 0
+	seenIDs := make(map[string]struct{})
+	cleanRoot, err := cloneAndValidateNode(doc.Root, 0, &nodeCount, seenIDs)
+	if err != nil {
+		return model.MindMap{}, err
+	}
+	doc.Root = cleanRoot
+	return doc, nil
+}
+
+func normaliseSettings(s *model.MapSettings) {
+	defaults := model.DefaultMapSettings()
+	switch s.Layout {
+	case "mindmap", "right-tree", "left-tree", "org-down", "org-up", "radial":
+	default:
+		s.Layout = defaults.Layout
+	}
+	switch s.LineStyle {
+	case "curved", "elbow", "straight":
+	default:
+		s.LineStyle = defaults.LineStyle
+	}
+	switch s.Theme {
+	case "mint", "ocean", "sunset", "forest", "grape", "mono", "custom":
+	default:
+		s.Theme = defaults.Theme
+	}
+	switch s.Font {
+	case "inter", "serif", "mono":
+	default:
+		s.Font = defaults.Font
+	}
+	switch s.Background {
+	case "dots", "grid", "plain":
+	default:
+		s.Background = defaults.Background
+	}
+
+	if len(s.CustomPalette) > 0 {
+		filtered := make([]string, 0, min(len(s.CustomPalette), maxCustomPalette))
+		for _, c := range s.CustomPalette {
+			if hexColorRe.MatchString(c) {
+				filtered = append(filtered, c)
+				if len(filtered) >= maxCustomPalette {
+					break
+				}
+			}
+		}
+		if len(filtered) == 0 {
+			s.CustomPalette = nil
+		} else {
+			s.CustomPalette = filtered
+		}
+	} else {
+		s.CustomPalette = nil
+	}
+}
+
+func cloneAndValidateNode(node *model.Node, depth int, count *int, seenIDs map[string]struct{}) (*model.Node, error) {
+	if depth > maxTreeDepth {
+		return nil, fmt.Errorf("map exceeds maximum nesting depth of %d", maxTreeDepth)
+	}
+	*count++
+	if *count > maxNodeCount {
+		return nil, fmt.Errorf("map exceeds maximum node count of %d", maxNodeCount)
+	}
+
+	id := strings.TrimSpace(node.ID)
+	if id == "" {
+		if depth == 0 {
+			if _, used := seenIDs["root"]; !used {
+				id = "root"
+			}
+		}
+		if id == "" {
+			id = nextUniqueNodeID(seenIDs)
+		}
+	} else if _, dup := seenIDs[id]; dup {
+		id = nextUniqueNodeID(seenIDs)
+	}
+	seenIDs[id] = struct{}{}
+
+	color := node.Color
+	if color != "" && !hexColorRe.MatchString(color) {
+		color = ""
+	}
+
+	side := node.Side
+	switch side {
+	case "", "left", "right":
+	default:
+		side = ""
+	}
+
+	shape := node.Shape
+	switch shape {
+	case "", "auto", "pill", "round", "box", "text":
+	default:
+		shape = ""
+	}
+
+	var cleanChildren []*model.Node
+	if len(node.Children) > 0 {
+		cleanChildren = make([]*model.Node, 0, len(node.Children))
+		for _, child := range node.Children {
+			if child == nil {
+				continue
+			}
+			cleanChild, err := cloneAndValidateNode(child, depth+1, count, seenIDs)
+			if err != nil {
+				return nil, err
+			}
+			cleanChildren = append(cleanChildren, cleanChild)
+		}
+	}
+	if depth == 0 && cleanChildren == nil {
+		cleanChildren = []*model.Node{}
+	}
+
+	return &model.Node{
+		ID:        id,
+		Text:      node.Text,
+		Side:      side,
+		Color:     color,
+		Shape:     shape,
+		Collapsed: node.Collapsed,
+		Children:  cleanChildren,
+	}, nil
+}
+
+func nextUniqueNodeID(seenIDs map[string]struct{}) string {
+	for {
+		candidate := "n_" + shortID()
+		if _, exists := seenIDs[candidate]; !exists {
+			return candidate
+		}
+	}
+}
+
 func normaliseLocalDir(raw string) (string, error) {
+	if strings.ContainsRune(raw, '\x00') {
+		return "", errors.New("folder path contains invalid NUL byte")
+	}
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return "", errors.New("folder path cannot be empty")
 	}
-	if trimmed == "~" || strings.HasPrefix(trimmed, "~/") {
+	if trimmed == "~" || strings.HasPrefix(trimmed, "~/") || strings.HasPrefix(trimmed, "~\\") {
 		home, err := os.UserHomeDir()
 		if err != nil {
 			return "", fmt.Errorf("resolve home directory: %w", err)
@@ -924,33 +1502,120 @@ func normaliseLocalDir(raw string) (string, error) {
 	return filepath.Clean(abs), nil
 }
 
-func normaliseRelPath(rel string) string {
-	replaced := strings.ReplaceAll(strings.TrimSpace(rel), "\\", "/")
-	cleaned := path.Clean("/" + replaced)
-	cleaned = strings.TrimPrefix(cleaned, "/")
-	if cleaned == "." {
-		return ""
+func canonicaliseExistingDir(p string) string {
+	clean := filepath.Clean(p)
+	if resolved, err := filepath.EvalSymlinks(clean); err == nil {
+		return filepath.Clean(resolved)
 	}
-	return cleaned
+	return clean
+}
+
+// normaliseRelPath validates and normalises a vault-relative slash path.
+// It explicitly rejects NUL bytes, control characters, absolute paths,
+// ".." / "." traversal segments, empty segments, and dot-prefixed segments
+// such as ".git", ".obsidian", or ".env".
+func normaliseRelPath(rel string) (string, error) {
+	if strings.ContainsRune(rel, '\x00') {
+		return "", errors.New("invalid path: contains NUL byte")
+	}
+	trimmed := strings.TrimSpace(rel)
+	if trimmed == "" {
+		return "", nil
+	}
+	replaced := strings.ReplaceAll(trimmed, "\\", "/")
+	if strings.HasPrefix(replaced, "/") || filepath.IsAbs(trimmed) {
+		return "", errors.New("invalid path: must be relative to vault root")
+	}
+	// Permit a single trailing slash on folder paths, but reject "//".
+	replaced = strings.TrimSuffix(replaced, "/")
+	if replaced == "" {
+		return "", errors.New("invalid path: must be relative to vault root")
+	}
+
+	parts := strings.Split(replaced, "/")
+	for _, seg := range parts {
+		if seg == "" {
+			return "", errors.New("invalid path: empty path segment")
+		}
+		if seg == "." || seg == ".." {
+			return "", errors.New("invalid path: traversal segments are not allowed")
+		}
+		if strings.HasPrefix(seg, ".") {
+			return "", errors.New("invalid path: dot-prefixed segments are not allowed")
+		}
+		for _, r := range seg {
+			if r < 0x20 || r == 0x7f {
+				return "", errors.New("invalid path: contains control characters")
+			}
+		}
+	}
+
+	joined := strings.Join(parts, "/")
+	if !filepath.IsLocal(filepath.FromSlash(joined)) {
+		return "", errors.New("invalid path outside vault directory")
+	}
+	return joined, nil
+}
+
+func isPathWithinRoot(rootClean, targetClean string) bool {
+	if targetClean == rootClean {
+		return true
+	}
+	sep := string(filepath.Separator)
+	prefix := rootClean
+	if !strings.HasSuffix(prefix, sep) {
+		prefix += sep
+	}
+	return strings.HasPrefix(targetClean, prefix)
 }
 
 func resolveSafePath(vaultRoot, rel string) (string, error) {
-	if rel == "" {
-		return vaultRoot, nil
+	canonRoot := canonicaliseExistingDir(vaultRoot)
+	norm, err := normaliseRelPath(rel)
+	if err != nil {
+		return "", err
 	}
-	norm := normaliseRelPath(rel)
-	joined := filepath.Join(vaultRoot, filepath.FromSlash(norm))
-	cleaned := filepath.Clean(joined)
-	rootClean := filepath.Clean(vaultRoot)
+	if norm == "" {
+		return canonRoot, nil
+	}
 
-	if cleaned != rootClean && !strings.HasPrefix(cleaned, rootClean+string(filepath.Separator)) {
+	joined := filepath.Join(canonRoot, filepath.FromSlash(norm))
+	cleaned := filepath.Clean(joined)
+	if !isPathWithinRoot(canonRoot, cleaned) {
 		return "", errors.New("invalid path outside vault directory")
+	}
+
+	// Verify no existing path component inside the vault is a symbolic link.
+	parts := strings.Split(norm, "/")
+	cur := canonRoot
+	for _, seg := range parts {
+		cur = filepath.Join(cur, seg)
+		fi, lerr := os.Lstat(cur)
+		if errors.Is(lerr, os.ErrNotExist) {
+			break
+		}
+		if lerr != nil {
+			return "", fmt.Errorf("inspect path: %w", lerr)
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			return "", errors.New("symbolic links inside vault are not allowed")
+		}
 	}
 	return cleaned, nil
 }
 
 func sanitiseSegment(name string) (string, error) {
-	trimmed := strings.TrimSpace(name)
+	// Strip ASCII control characters (0x00..0x1F and 0x7F DEL), including NULs.
+	var sb strings.Builder
+	sb.Grow(len(name))
+	for _, r := range name {
+		if r < 0x20 || r == 0x7f {
+			continue
+		}
+		sb.WriteRune(r)
+	}
+
+	trimmed := strings.TrimSpace(sb.String())
 	if trimmed == "" {
 		return "", errors.New("name cannot be empty")
 	}
@@ -969,22 +1634,90 @@ func sanitiseSegment(name string) (string, error) {
 		">", "",
 		"|", "-",
 	)
-	clean := strings.TrimSpace(replacer.Replace(trimmed))
-	clean = strings.Trim(clean, ".")
+	clean := trimDotsAndSpaces(replacer.Replace(trimmed))
 	if clean == "" {
 		return "", errors.New("name contains only unsupported characters")
 	}
+	if strings.HasSuffix(strings.ToLower(clean), ".tmp") {
+		return "", errors.New("name cannot end with .tmp")
+	}
+	if len(clean) > maxSegmentBytes {
+		clean = trimDotsAndSpaces(truncateUTF8Bytes(clean, maxSegmentBytes))
+	}
+	if clean == "" {
+		return "", errors.New("name contains only unsupported characters")
+	}
+	if strings.HasSuffix(strings.ToLower(clean), ".tmp") {
+		return "", errors.New("name cannot end with .tmp")
+	}
+	if isWindowsReservedName(clean) {
+		return "", fmt.Errorf("name %q is reserved on Windows", clean)
+	}
 	return clean, nil
+}
+
+func trimDotsAndSpaces(s string) string {
+	for {
+		next := strings.TrimSpace(strings.Trim(s, "."))
+		if next == s {
+			return s
+		}
+		s = next
+	}
+}
+
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	n := 0
+	for _, r := range s {
+		rl := utf8.RuneLen(r)
+		if n+rl > maxBytes {
+			break
+		}
+		n += rl
+	}
+	return s[:n]
+}
+
+func isWindowsReservedName(name string) bool {
+	base := name
+	if idx := strings.IndexByte(base, '.'); idx >= 0 {
+		base = base[:idx]
+	}
+	base = strings.ToUpper(strings.TrimSpace(base))
+	switch base {
+	case "CON", "PRN", "AUX", "NUL",
+		"COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+		"LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9":
+		return true
+	default:
+		return false
+	}
+}
+
+func hasMapSuffix(name string) bool {
+	return strings.HasSuffix(strings.ToLower(name), model.MapFileSuffix)
+}
+
+func stripMapSuffix(name string) string {
+	if hasMapSuffix(name) {
+		return name[:len(name)-len(model.MapFileSuffix)]
+	}
+	return name
+}
+
+func stripAllMapSuffixes(name string) string {
+	for hasMapSuffix(name) {
+		name = name[:len(name)-len(model.MapFileSuffix)]
+	}
+	return name
 }
 
 func dirExists(p string) bool {
 	info, err := os.Stat(p)
 	return err == nil && info.IsDir()
-}
-
-func fileExists(p string) bool {
-	_, err := os.Stat(p)
-	return err == nil
 }
 
 func hasAnyMap(entries []model.TreeEntry) bool {
@@ -999,21 +1732,12 @@ func hasAnyMap(entries []model.TreeEntry) bool {
 	return false
 }
 
-func dirHasMaps(dir string) bool {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return false
-	}
-	for _, e := range entries {
-		if !e.IsDir() && strings.HasSuffix(strings.ToLower(e.Name()), model.MapFileSuffix) {
-			return true
-		}
-	}
-	return false
+func randHex(numBytes int) string {
+	buf := make([]byte, numBytes)
+	_, _ = rand.Read(buf)
+	return hex.EncodeToString(buf)
 }
 
 func shortID() string {
-	buf := make([]byte, 6)
-	_, _ = rand.Read(buf)
-	return hex.EncodeToString(buf)
+	return randHex(6)
 }

@@ -1,15 +1,102 @@
-import type { MindMap, MindNode } from '../types/mindmap';
+import type {
+  CanvasBackground,
+  FontFamily,
+  LayoutType,
+  LineStyle,
+  MapSettings,
+  MindMap,
+  MindNode,
+  NodeShape,
+  ThemeId,
+} from '../types/mindmap';
 import { computeLayout } from './layoutEngine';
-import { getContrastTextColor, getFontCssStack } from './themes';
+import {
+  DEFAULT_CUSTOM_PALETTE,
+  getContrastTextColor,
+  getFontCssStack,
+  sanitiseHexColor,
+} from './themes';
 import { generateNodeId } from './treeOps';
 
+const MAX_IMPORT_DEPTH = 256;
+const MAX_IMPORT_NODES = 25_000;
+const MAX_PNG_DIMENSION = 16_384;
+const MAX_PNG_PIXELS = 100_000_000;
+const MIN_PNG_SCALE = 0.25;
+const FALLBACK_COLOR = '#0d8a78';
+
+const VALID_LAYOUTS = new Set<LayoutType>([
+  'mindmap',
+  'right-tree',
+  'left-tree',
+  'org-down',
+  'org-up',
+  'radial',
+]);
+const VALID_LINE_STYLES = new Set<LineStyle>(['curved', 'elbow', 'straight']);
+const VALID_THEMES = new Set<ThemeId>([
+  'mint',
+  'ocean',
+  'sunset',
+  'forest',
+  'grape',
+  'mono',
+  'custom',
+]);
+const VALID_FONTS = new Set<FontFamily>(['inter', 'serif', 'mono']);
+const VALID_BACKGROUNDS = new Set<CanvasBackground>(['dots', 'grid', 'plain']);
+const VALID_SHAPES = new Set<NodeShape>(['auto', 'pill', 'round', 'box', 'text']);
+
+function generateMapId(): string {
+  const c = typeof globalThis !== 'undefined' ? globalThis.crypto : undefined;
+  if (c && typeof c.randomUUID === 'function') {
+    return `map_${c.randomUUID()}`;
+  }
+  if (c && typeof c.getRandomValues === 'function') {
+    const bytes = new Uint8Array(16);
+    c.getRandomValues(bytes);
+    return 'map_' + Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  }
+  return `map_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function isInvalidXmlCharCode(code: number): boolean {
+  return (
+    code <= 0x08 ||
+    code === 0x0b ||
+    code === 0x0c ||
+    (code >= 0x0e && code <= 0x1f) ||
+    code === 0xfffe ||
+    code === 0xffff
+  );
+}
+
+function stripInvalidXmlChars(str: string): string {
+  for (let i = 0; i < str.length; i++) {
+    if (isInvalidXmlCharCode(str.charCodeAt(i))) {
+      let out = str.slice(0, i);
+      for (let j = i + 1; j < str.length; j++) {
+        if (!isInvalidXmlCharCode(str.charCodeAt(j))) {
+          out += str[j];
+        }
+      }
+      return out;
+    }
+  }
+  return str;
+}
+
 function escapeXml(str: string): string {
-  return str
+  return stripInvalidXmlChars(str)
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&apos;');
+}
+
+function escapeNum(n: number): string {
+  return escapeXml(String(Number.isFinite(n) ? n : 0));
 }
 
 export interface ExportVisualOptions {
@@ -18,11 +105,10 @@ export interface ExportVisualOptions {
   scale?: number;
 }
 
-/**
- * Generates a standalone vector SVG document of the mind map suitable for
- * saving directly as .svg or rasterising onto a canvas for crisp PNG export.
- */
-export function buildStandaloneSvg(map: MindMap, options: ExportVisualOptions): string {
+function buildStandaloneSvgWithMetrics(
+  map: MindMap,
+  options: ExportVisualOptions,
+): { svg: string; width: number; height: number } {
   const layout = computeLayout(map.root, map.settings, options.dark);
   const pad = 56;
   const width = Math.max(320, Math.ceil(layout.bounds.width + pad * 2));
@@ -33,17 +119,21 @@ export function buildStandaloneSvg(map: MindMap, options: ExportVisualOptions): 
   const bg = options.dark ? '#111318' : '#f8fafc';
   const cardBg = options.dark ? '#1a1d24' : '#ffffff';
   const cardText = options.dark ? '#f1f5f9' : '#0f172a';
-  const fontCss = getFontCssStack(map.settings.font);
+  const floodColor = options.dark ? '#000000' : '#0f172a';
+  const floodOpacity = options.dark ? '0.4' : '0.1';
+  const fontCss = getFontCssStack(map.settings?.font ?? 'inter');
+  const escapedFontCss = escapeXml(fontCss);
 
   const edgesSvg = layout.edges
-    .map(
-      (e) =>
-        `<path d="${e.path}" fill="none" stroke="${e.color}" stroke-width="${e.strokeWidth}" stroke-linecap="round" stroke-linejoin="round" />`,
-    )
+    .map((e) => {
+      const safeColor = sanitiseHexColor(e.color, FALLBACK_COLOR);
+      return `<path d="${escapeXml(e.path)}" fill="none" stroke="${escapeXml(safeColor)}" stroke-width="${escapeNum(e.strokeWidth)}" stroke-linecap="round" stroke-linejoin="round" />`;
+    })
     .join('\n    ');
 
   const nodesSvg = layout.nodes
     .map((n) => {
+      const safeColor = sanitiseHexColor(n.color, FALLBACK_COLOR);
       const isFilled = n.depth <= 1 && n.resolvedShape !== 'text';
       const isTextOnly = n.resolvedShape === 'text';
       const rx =
@@ -57,45 +147,55 @@ export function buildStandaloneSvg(map: MindMap, options: ExportVisualOptions): 
 
       let shapeEl = '';
       if (!isTextOnly) {
-        const fill = isFilled ? n.color : cardBg;
-        const stroke = isFilled ? 'none' : n.color;
+        const fill = isFilled ? safeColor : cardBg;
+        const stroke = isFilled ? 'none' : safeColor;
         const strokeW = isFilled ? 0 : 1.75;
-        shapeEl = `<rect x="${n.x}" y="${n.y}" width="${n.w}" height="${n.h}" rx="${rx}" fill="${fill}" stroke="${stroke}" stroke-width="${strokeW}" filter="url(#ym-shadow)" />`;
+        shapeEl = `<rect x="${escapeNum(n.x)}" y="${escapeNum(n.y)}" width="${escapeNum(n.w)}" height="${escapeNum(n.h)}" rx="${escapeNum(rx)}" fill="${escapeXml(fill)}" stroke="${escapeXml(stroke)}" stroke-width="${escapeNum(strokeW)}" filter="url(#ym-shadow)" />`;
       }
 
-      const textFill = isFilled ? getContrastTextColor(n.color) : cardText;
+      const textFill = isFilled ? getContrastTextColor(safeColor) : cardText;
       const lineHeight = Math.round(n.fontSize * 1.38);
       const startY = n.cy - ((n.lines.length - 1) * lineHeight) / 2;
 
       const textLines = n.lines
         .map(
           (line, idx) =>
-            `<tspan x="${n.cx}" y="${startY + idx * lineHeight}" dominant-baseline="central">${escapeXml(line)}</tspan>`,
+            `<tspan x="${escapeNum(n.cx)}" y="${escapeNum(startY + idx * lineHeight)}" dominant-baseline="central">${escapeXml(line)}</tspan>`,
         )
         .join('');
 
-      const textEl = `<text text-anchor="middle" fill="${textFill}" font-family="${escapeXml(fontCss)}" font-size="${n.fontSize}" font-weight="${n.fontWeight}">${textLines}</text>`;
+      const textEl = `<text text-anchor="middle" fill="${escapeXml(textFill)}" font-family="${escapedFontCss}" font-size="${escapeNum(n.fontSize)}" font-weight="${escapeNum(n.fontWeight)}">${textLines}</text>`;
       return `<g>${shapeEl}${textEl}</g>`;
     })
     .join('\n    ');
 
   const bgRect = options.transparent
     ? ''
-    : `<rect x="0" y="0" width="${width}" height="${height}" fill="${bg}" />`;
+    : `<rect x="0" y="0" width="${escapeNum(width)}" height="${escapeNum(height)}" fill="${escapeXml(bg)}" />`;
 
-  return `<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">
+  const svg = `<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="${escapeNum(width)}" height="${escapeNum(height)}" viewBox="0 0 ${escapeNum(width)} ${escapeNum(height)}">
   <defs>
     <filter id="ym-shadow" x="-12%" y="-12%" width="124%" height="132%">
-      <feDropShadow dx="0" dy="3" stdDeviation="4" flood-color="${options.dark ? '#000000' : '#0f172a'}" flood-opacity="${options.dark ? '0.4' : '0.1'}" />
+      <feDropShadow dx="0" dy="3" stdDeviation="4" flood-color="${escapeXml(floodColor)}" flood-opacity="${escapeXml(floodOpacity)}" />
     </filter>
   </defs>
   ${bgRect}
-  <g transform="translate(${ox}, ${oy})">
+  <g transform="translate(${escapeNum(ox)}, ${escapeNum(oy)})">
     ${edgesSvg}
     ${nodesSvg}
   </g>
 </svg>`;
+
+  return { svg, width, height };
+}
+
+/**
+ * Generates a standalone vector SVG document of the mind map suitable for
+ * saving directly as .svg or rasterising onto a canvas for crisp PNG export.
+ */
+export function buildStandaloneSvg(map: MindMap, options: ExportVisualOptions): string {
+  return buildStandaloneSvgWithMetrics(map, options).svg;
 }
 
 export function triggerFileDownload(blob: Blob, fileName: string): void {
@@ -115,11 +215,51 @@ export function exportAsSvg(map: MindMap, options: ExportVisualOptions): void {
   triggerFileDownload(blob, `${safeFilename(map.title)}.svg`);
 }
 
+function computeSafePngDimensions(
+  srcWidth: number,
+  srcHeight: number,
+  requestedScale: number,
+): { width: number; height: number } {
+  if (!Number.isFinite(srcWidth) || !Number.isFinite(srcHeight) || srcWidth <= 0 || srcHeight <= 0) {
+    throw new Error('Failed to measure SVG dimensions for PNG export');
+  }
+
+  const dimLimitScale = Math.min(MAX_PNG_DIMENSION / srcWidth, MAX_PNG_DIMENSION / srcHeight);
+  const areaLimitScale = Math.sqrt(MAX_PNG_PIXELS / (srcWidth * srcHeight));
+  const maxAllowedScale = Math.min(dimLimitScale, areaLimitScale);
+
+  if (!Number.isFinite(maxAllowedScale) || maxAllowedScale < MIN_PNG_SCALE) {
+    throw new Error(
+      `Mind map (${Math.ceil(srcWidth)}×${Math.ceil(srcHeight)} px) is too large to export as PNG. Please export as SVG instead, or collapse some branches.`,
+    );
+  }
+
+  const effectiveScale = Math.min(requestedScale, maxAllowedScale);
+  const targetWidth = Math.min(MAX_PNG_DIMENSION, Math.max(1, Math.floor(srcWidth * effectiveScale)));
+  const targetHeight = Math.min(MAX_PNG_DIMENSION, Math.max(1, Math.floor(srcHeight * effectiveScale)));
+
+  if (targetWidth * targetHeight > MAX_PNG_PIXELS) {
+    throw new Error(
+      `Mind map (${Math.ceil(srcWidth)}×${Math.ceil(srcHeight)} px) exceeds maximum PNG pixel limit. Please export as SVG instead.`,
+    );
+  }
+
+  return { width: targetWidth, height: targetHeight };
+}
+
 export async function exportAsPng(map: MindMap, options: ExportVisualOptions): Promise<void> {
-  const scale = options.scale ?? 2;
-  const svg = buildStandaloneSvg(map, options);
+  const requestedScale =
+    typeof options.scale === 'number' && Number.isFinite(options.scale) && options.scale > 0
+      ? options.scale
+      : 2;
+
+  const { svg, width: svgWidth, height: svgHeight } = buildStandaloneSvgWithMetrics(map, options);
+  // Pre-validate dimensions before allocating an image or canvas.
+  computeSafePngDimensions(svgWidth, svgHeight, requestedScale);
+
   const svgBlob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' });
   const url = URL.createObjectURL(svgBlob);
+  let canvas: HTMLCanvasElement | null = null;
 
   try {
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {
@@ -129,30 +269,48 @@ export async function exportAsPng(map: MindMap, options: ExportVisualOptions): P
       image.src = url;
     });
 
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.ceil(img.width * scale);
-    canvas.height = Math.ceil(img.height * scale);
+    const imgW = img.naturalWidth || img.width || svgWidth;
+    const imgH = img.naturalHeight || img.height || svgHeight;
+    const { width: targetWidth, height: targetHeight } = computeSafePngDimensions(
+      imgW,
+      imgH,
+      requestedScale,
+    );
+
+    canvas = document.createElement('canvas');
+    canvas.width = targetWidth;
+    canvas.height = targetHeight;
     const ctx = canvas.getContext('2d');
     if (!ctx) throw new Error('Canvas 2D context unavailable');
-    ctx.scale(scale, scale);
-    ctx.drawImage(img, 0, 0);
+    ctx.drawImage(img, 0, 0, targetWidth, targetHeight);
 
     const pngBlob = await new Promise<Blob>((resolve, reject) => {
-      canvas.toBlob((blob) => {
+      canvas!.toBlob((blob) => {
         if (blob) resolve(blob);
         else reject(new Error('PNG encoding failed'));
       }, 'image/png');
     });
     triggerFileDownload(pngBlob, `${safeFilename(map.title)}.png`);
   } finally {
+    if (canvas) {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
     URL.revokeObjectURL(url);
   }
 }
 
 export function exportAsMarkdown(map: MindMap): void {
   const lines: string[] = [];
+  const visited = new Set<MindNode>();
+
   const walk = (node: MindNode, depth: number) => {
-    const label = node.text.replace(/\n+/g, ' ').trim() || 'Untitled';
+    if (!node || typeof node !== 'object' || visited.has(node) || depth > MAX_IMPORT_DEPTH) {
+      return;
+    }
+    visited.add(node);
+    const rawText = typeof node.text === 'string' ? node.text : '';
+    const label = rawText.replace(/\n+/g, ' ').trim() || 'Untitled';
     if (depth === 0) {
       lines.push(`# ${label}`, '');
     } else if (depth === 1) {
@@ -161,11 +319,13 @@ export function exportAsMarkdown(map: MindMap): void {
       const indent = '  '.repeat(depth - 2);
       lines.push(`${indent}- ${label}`);
     }
-    for (const child of node.children ?? []) {
+    const children = Array.isArray(node.children) ? node.children : [];
+    for (const child of children) {
       walk(child, depth + 1);
     }
     if (depth === 1) lines.push('');
   };
+
   walk(map.root, 0);
   const blob = new Blob([lines.join('\n').trimEnd() + '\n'], {
     type: 'text/markdown;charset=utf-8',
@@ -185,15 +345,64 @@ export function exportAsJson(map: MindMap): void {
  * into a MindMap document ready to save into the active vault folder.
  */
 export function parseMarkdownToMap(markdown: string, fallbackTitle: string): MindMap {
-  const rawLines = markdown.split(/\r?\n/);
+  const safeMarkdown = typeof markdown === 'string' ? markdown : '';
+  const rawLines = safeMarkdown.split(/\r?\n/);
   const now = new Date().toISOString();
-  const root: MindNode = { id: 'root', text: fallbackTitle || 'Imported map', children: [] };
+  const safeFallback =
+    typeof fallbackTitle === 'string' && fallbackTitle.trim().length > 0
+      ? fallbackTitle.trim()
+      : 'Imported map';
+  const root: MindNode = { id: 'root', text: safeFallback, children: [] };
 
   const stack: Array<{ level: number; node: MindNode }> = [{ level: 0, node: root }];
   let rootSet = false;
   let lastHeadingLevel = 1;
+  let nodeCount = 1;
+  let activeFence: { char: '`' | '~'; length: number } | null = null;
+
+  const pushNodeAtLevel = (level: number, text: string): boolean => {
+    if (nodeCount >= MAX_IMPORT_NODES) return false;
+    while (stack.length > 1 && stack[stack.length - 1].level >= level) {
+      stack.pop();
+    }
+    while (stack.length > MAX_IMPORT_DEPTH) {
+      stack.pop();
+    }
+    const parent = stack[stack.length - 1].node;
+    if (!Array.isArray(parent.children)) {
+      parent.children = [];
+    }
+    const node: MindNode = { id: generateNodeId(), text, children: [] };
+    parent.children.push(node);
+    nodeCount++;
+    stack.push({ level, node });
+    return true;
+  };
 
   for (const raw of rawLines) {
+    if (activeFence) {
+      const closeMatch = /^\s*(`{3,}|~{3,})\s*$/.exec(raw);
+      if (
+        closeMatch &&
+        closeMatch[1][0] === activeFence.char &&
+        closeMatch[1].length >= activeFence.length
+      ) {
+        activeFence = null;
+      }
+      continue;
+    }
+
+    const fenceOpen = /^\s*(`{3,}|~{3,})(.*)$/.exec(raw);
+    if (fenceOpen) {
+      const marker = fenceOpen[1];
+      const char = marker[0] as '`' | '~';
+      const info = fenceOpen[2];
+      if (!(char === '`' && info.includes('`'))) {
+        activeFence = { char, length: marker.length };
+        continue;
+      }
+    }
+
     const trimmed = raw.trim();
     if (!trimmed) continue;
 
@@ -207,31 +416,23 @@ export function parseMarkdownToMap(markdown: string, fallbackTitle: string): Min
         lastHeadingLevel = 1;
         continue;
       }
-      const level = hLevel;
-      lastHeadingLevel = level;
-      const node: MindNode = { id: generateNodeId(), text, children: [] };
-      while (stack.length > 1 && stack[stack.length - 1].level >= level) {
-        stack.pop();
-      }
-      const parent = stack[stack.length - 1].node;
-      parent.children = [...(parent.children ?? []), node];
-      stack.push({ level, node });
+      lastHeadingLevel = hLevel;
+      if (!pushNodeAtLevel(hLevel, text)) break;
       continue;
     }
 
     const listMatch = /^(\s*)[-*+]\s+(.+)$/.exec(raw);
     if (listMatch) {
-      const indentSpaces = listMatch[1].replace(/\t/g, '  ').length;
-      const listDepth = Math.floor(indentSpaces / 2) + 1;
+      const indentRaw = listMatch[1];
+      let indentSpaces = 0;
+      const maxIndentChars = MAX_IMPORT_DEPTH * 2;
+      for (let i = 0; i < indentRaw.length && indentSpaces < maxIndentChars; i++) {
+        indentSpaces += indentRaw[i] === '\t' ? 2 : 1;
+      }
+      const listDepth = Math.min(Math.floor(indentSpaces / 2) + 1, MAX_IMPORT_DEPTH);
       const level = lastHeadingLevel + listDepth;
       const text = listMatch[2].trim();
-      const node: MindNode = { id: generateNodeId(), text, children: [] };
-      while (stack.length > 1 && stack[stack.length - 1].level >= level) {
-        stack.pop();
-      }
-      const parent = stack[stack.length - 1].node;
-      parent.children = [...(parent.children ?? []), node];
-      stack.push({ level, node });
+      if (!pushNodeAtLevel(level, text)) break;
     }
   }
 
@@ -242,7 +443,7 @@ export function parseMarkdownToMap(markdown: string, fallbackTitle: string): Min
 
   return {
     version: 1,
-    id: 'map_' + Math.random().toString(36).slice(2, 10),
+    id: generateMapId(),
     title: root.text,
     createdAt: now,
     updatedAt: now,
@@ -257,33 +458,213 @@ export function parseMarkdownToMap(markdown: string, fallbackTitle: string): Min
   };
 }
 
+function coerceNodeText(val: unknown): string {
+  if (typeof val === 'string') return val;
+  if (typeof val === 'number' || typeof val === 'boolean') return String(val);
+  return '';
+}
+
+function normaliseSettings(raw: unknown): MapSettings {
+  const src =
+    raw && typeof raw === 'object' && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)
+      : {};
+
+  const layout: LayoutType =
+    typeof src.layout === 'string' && VALID_LAYOUTS.has(src.layout as LayoutType)
+      ? (src.layout as LayoutType)
+      : 'mindmap';
+
+  const lineStyle: LineStyle =
+    typeof src.lineStyle === 'string' && VALID_LINE_STYLES.has(src.lineStyle as LineStyle)
+      ? (src.lineStyle as LineStyle)
+      : 'curved';
+
+  const theme: ThemeId =
+    typeof src.theme === 'string' && VALID_THEMES.has(src.theme as ThemeId)
+      ? (src.theme as ThemeId)
+      : 'mint';
+
+  const font: FontFamily =
+    typeof src.font === 'string' && VALID_FONTS.has(src.font as FontFamily)
+      ? (src.font as FontFamily)
+      : 'inter';
+
+  const background: CanvasBackground =
+    typeof src.background === 'string' && VALID_BACKGROUNDS.has(src.background as CanvasBackground)
+      ? (src.background as CanvasBackground)
+      : 'dots';
+
+  let customPalette: string[] | undefined;
+  if (Array.isArray(src.customPalette) && src.customPalette.length > 0) {
+    const slice = src.customPalette.slice(0, 8);
+    const hasAnyValid = slice.some((entry) => sanitiseHexColor(entry) !== '');
+    if (hasAnyValid || theme === 'custom') {
+      customPalette = Array.from({ length: 8 }, (_, idx) =>
+        sanitiseHexColor(slice[idx], DEFAULT_CUSTOM_PALETTE[idx]),
+      );
+    }
+  } else if (theme === 'custom') {
+    customPalette = [...DEFAULT_CUSTOM_PALETTE];
+  }
+
+  return {
+    layout,
+    lineStyle,
+    theme,
+    ...(customPalette ? { customPalette } : {}),
+    font,
+    background,
+  };
+}
+
+/**
+ * Validates and normalises an arbitrary untrusted MindMap payload (from file
+ * import or backend storage) into a safe, schema-conforming MindMap with
+ * unique node IDs, bounded depth/size, valid settings, and sanitised colours.
+ */
+export function normaliseMindMap(raw: unknown, fallbackTitle = 'Untitled map'): MindMap {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('File does not appear to be a valid YourMind (.ymind.json) mind map');
+  }
+
+  const obj = raw as Record<string, unknown>;
+  if (!obj.root || typeof obj.root !== 'object' || Array.isArray(obj.root)) {
+    throw new Error('File does not appear to be a valid YourMind (.ymind.json) mind map');
+  }
+
+  const seenIds = new Set<string>();
+  const ancestors = new Set<object>();
+  let nodeCount = 0;
+
+  const normaliseNode = (rawNode: unknown, depth: number): MindNode | null => {
+    if (!rawNode || typeof rawNode !== 'object' || Array.isArray(rawNode)) {
+      return null;
+    }
+    if (ancestors.has(rawNode) || nodeCount >= MAX_IMPORT_NODES) {
+      return null;
+    }
+    nodeCount++;
+    ancestors.add(rawNode);
+
+    const rec = rawNode as Record<string, unknown>;
+    let id = typeof rec.id === 'string' ? rec.id.trim() : '';
+    if (!id || seenIds.has(id)) {
+      if (depth === 0 && !seenIds.has('root')) {
+        id = 'root';
+      } else {
+        do {
+          id = generateNodeId();
+        } while (seenIds.has(id));
+      }
+    }
+    seenIds.add(id);
+
+    const text = coerceNodeText(rec.text);
+    const side = rec.side === 'left' || rec.side === 'right' ? rec.side : undefined;
+    const color = sanitiseHexColor(rec.color);
+    const shape =
+      typeof rec.shape === 'string' && VALID_SHAPES.has(rec.shape as NodeShape)
+        ? (rec.shape as NodeShape)
+        : undefined;
+    const collapsed = rec.collapsed === true ? true : undefined;
+
+    const children: MindNode[] = [];
+    if (depth < MAX_IMPORT_DEPTH && Array.isArray(rec.children)) {
+      for (const rawChild of rec.children) {
+        if (nodeCount >= MAX_IMPORT_NODES) break;
+        const normChild = normaliseNode(rawChild, depth + 1);
+        if (normChild) children.push(normChild);
+      }
+    }
+
+    ancestors.delete(rawNode);
+
+    return {
+      id,
+      text,
+      ...(side ? { side } : {}),
+      ...(color ? { color } : {}),
+      ...(shape ? { shape } : {}),
+      ...(collapsed ? { collapsed } : {}),
+      children,
+    };
+  };
+
+  const root = normaliseNode(obj.root, 0);
+  if (!root) {
+    throw new Error('File does not appear to be a valid YourMind (.ymind.json) mind map');
+  }
+
+  const now = new Date().toISOString();
+  const safeFallback =
+    typeof fallbackTitle === 'string' && fallbackTitle.trim().length > 0
+      ? fallbackTitle.trim()
+      : 'Untitled map';
+  const rawTitle = typeof obj.title === 'string' && obj.title.trim().length > 0 ? obj.title : '';
+  const title = rawTitle || (root.text.trim().length > 0 ? root.text : safeFallback);
+  const version =
+    typeof obj.version === 'number' && Number.isFinite(obj.version) && obj.version > 0
+      ? obj.version
+      : 1;
+  const id =
+    typeof obj.id === 'string' && obj.id.trim().length > 0 ? obj.id.trim() : generateMapId();
+  const createdAt =
+    typeof obj.createdAt === 'string' && obj.createdAt.trim().length > 0 ? obj.createdAt : now;
+  const updatedAt =
+    typeof obj.updatedAt === 'string' && obj.updatedAt.trim().length > 0 ? obj.updatedAt : now;
+
+  return {
+    version,
+    id,
+    title,
+    createdAt,
+    updatedAt,
+    settings: normaliseSettings(obj.settings),
+    root,
+  };
+}
+
 /**
  * Parses an imported .ymind.json / .json file into a normalised MindMap.
  */
 export function parseJsonToMap(raw: string, fallbackTitle: string): MindMap {
-  const parsed = JSON.parse(raw) as Partial<MindMap>;
-  const now = new Date().toISOString();
-  if (!parsed || typeof parsed !== 'object' || !parsed.root || typeof parsed.root.text !== 'string') {
-    throw new Error('File does not appear to be a valid YourMind (.ymind.json) mind map');
-  }
+  const parsed: unknown = JSON.parse(raw);
+  const normalised = normaliseMindMap(parsed, fallbackTitle);
   return {
-    version: parsed.version ?? 1,
-    id: 'map_' + Math.random().toString(36).slice(2, 10),
-    title: parsed.title || parsed.root.text || fallbackTitle,
-    createdAt: parsed.createdAt || now,
-    updatedAt: now,
-    settings: {
-      layout: parsed.settings?.layout || 'mindmap',
-      lineStyle: parsed.settings?.lineStyle || 'curved',
-      theme: parsed.settings?.theme || 'mint',
-      customPalette: parsed.settings?.customPalette,
-      font: parsed.settings?.font || 'inter',
-      background: parsed.settings?.background || 'dots',
-    },
-    root: parsed.root,
+    ...normalised,
+    id: generateMapId(),
+    updatedAt: new Date().toISOString(),
   };
 }
 
-function safeFilename(title: string): string {
-  return (title || 'yourmind-map').replace(/[\\/:*?"<>|]+/g, '-').trim() || 'yourmind-map';
+function stripAsciiControlChars(str: string): string {
+  for (let i = 0; i < str.length; i++) {
+    const code = str.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) {
+      let out = str.slice(0, i);
+      for (let j = i + 1; j < str.length; j++) {
+        const c = str.charCodeAt(j);
+        if (c > 0x1f && c !== 0x7f) {
+          out += str[j];
+        }
+      }
+      return out;
+    }
+  }
+  return str;
+}
+
+function safeFilename(title: unknown): string {
+  const raw = typeof title === 'string' ? title : '';
+  const cleaned = stripAsciiControlChars(raw)
+    .replace(/[\\/:*?"<>|]+/g, '-')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^\.+|\.+$/g, '')
+    .trim()
+    .slice(0, 120)
+    .replace(/\.+$/g, '')
+    .trim();
+  return cleaned || 'yourmind-map';
 }

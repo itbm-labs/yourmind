@@ -76,25 +76,13 @@ export interface AppState {
   activeVaultId: string;
   lastMapPath: string;
   colorMode: ColorMode;
-  runtimeMode: 'desktop' | 'web';
+  runtimeMode: 'desktop';
   homeDir: string;
 }
 
 export interface OpenMapResponse {
   path: string;
   map: MindMap;
-}
-
-export interface DirEntry {
-  name: string;
-  path: string;
-  hasMaps: boolean;
-}
-
-export interface DirListing {
-  path: string;
-  parent: string;
-  entries: DirEntry[];
 }
 
 export type SaveStatus = 'saved' | 'saving' | 'dirty' | 'error';

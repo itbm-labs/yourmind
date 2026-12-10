@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp, Focus, Search, X } from 'lucide-react';
 import type { MindMap, MindNode } from '../types/mindmap';
 import type { LayoutResult, PositionedNode } from '../state/layoutEngine';
@@ -20,6 +20,7 @@ interface CanvasProps {
   selectedId: string;
   editingId: string | null;
   editingDraft: string;
+  editingSelectAll?: boolean;
   isNewEditingNode: boolean;
   focusNodeId: string | null;
   findOpen: boolean;
@@ -37,6 +38,18 @@ interface CanvasProps {
   onFindStep: (delta: 1 | -1) => void;
   onCloseFind: () => void;
   viewportRef: React.RefObject<HTMLDivElement | null>;
+}
+
+interface DragState {
+  nodeId: string;
+  label: string;
+  color: string;
+  startX: number;
+  startY: number;
+  curX: number;
+  curY: number;
+  active: boolean;
+  dropTargetId: string | null;
 }
 
 function getCollapseBadgePosition(
@@ -72,6 +85,7 @@ export const Canvas: React.FC<CanvasProps> = ({
   selectedId,
   editingId,
   editingDraft,
+  editingSelectAll = false,
   focusNodeId,
   findOpen,
   findQuery,
@@ -90,33 +104,46 @@ export const Canvas: React.FC<CanvasProps> = ({
   viewportRef,
 }) => {
   const [isPanning, setIsPanning] = useState(false);
+  const isPanningRef = useRef(false);
   const panStartRef = useRef<{ mx: number; my: number; cx: number; cy: number } | null>(null);
 
-  // Drag-to-reparent state
-  const [dragState, setDragState] = useState<{
-    nodeId: string;
-    label: string;
-    color: string;
-    startX: number;
-    startY: number;
-    curX: number;
-    curY: number;
-    active: boolean;
-    dropTargetId: string | null;
-  } | null>(null);
+  // Drag-to-reparent state (mirrored in ref so global mouse listeners stay stable)
+  const [dragState, setDragState] = useState<DragState | null>(null);
+  const dragStateRef = useRef<DragState | null>(null);
+  const isDragging = dragState !== null;
+
+  // Refs for latest camera, layout, callbacks inside stable event listeners
+  const cameraRef = useRef(camera);
+  const layoutResultRef = useRef(layoutResult);
+  const onReparentNodeRef = useRef(onReparentNode);
 
   const editorRef = useRef<HTMLTextAreaElement | null>(null);
   const findInputRef = useRef<HTMLInputElement | null>(null);
   const shiftHeldRef = useRef(false);
+  const isComposingRef = useRef(false);
+  const editCommittedRef = useRef(false);
+  const editingSelectAllRef = useRef(editingSelectAll);
 
-  // Focus & auto-select text whenever entering inline edit mode
+  useLayoutEffect(() => {
+    cameraRef.current = camera;
+    layoutResultRef.current = layoutResult;
+    onReparentNodeRef.current = onReparentNode;
+    editingSelectAllRef.current = editingSelectAll;
+  }, [camera, layoutResult, onReparentNode, editingSelectAll]);
+
+  // Focus & select text on F2/double-click, or place cursor at end when typing a fresh character
   useEffect(() => {
     if (editingId && editorRef.current) {
+      editCommittedRef.current = false;
+      isComposingRef.current = false;
       const el = editorRef.current;
       el.focus();
-      // Place cursor at end when typing a fresh character, or select existing text on F2/double-click
-      const len = el.value.length;
-      el.setSelectionRange(len, len);
+      if (editingSelectAllRef.current) {
+        el.select();
+      } else {
+        const len = el.value.length;
+        el.setSelectionRange(len, len);
+      }
     }
   }, [editingId]);
 
@@ -130,17 +157,19 @@ export const Canvas: React.FC<CanvasProps> = ({
   // Background pan handler
   const handleViewportMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
     if (e.button !== 0 && e.button !== 1) return;
-    if ((e.target as HTMLElement).closest('.mind-node')) return;
+    if ((e.target as HTMLElement).closest('.mind-node, .focus-pill, .find-pill')) return;
 
     if (editingId) {
+      editCommittedRef.current = true;
       onCommitEdit('stay');
     }
+    isPanningRef.current = true;
     setIsPanning(true);
     panStartRef.current = {
       mx: e.clientX,
       my: e.clientY,
-      cx: camera.x,
-      cy: camera.y,
+      cx: cameraRef.current.x,
+      cy: cameraRef.current.y,
     };
   };
 
@@ -183,32 +212,39 @@ export const Canvas: React.FC<CanvasProps> = ({
     return () => vp.removeEventListener('wheel', handleWheel);
   }, [handleWheel, viewportRef]);
 
-  // Global mousemove/mouseup for panning and node drag-reparenting
+  // Global mousemove/mouseup/blur for panning and node drag-reparenting (listeners attach once per drag/pan)
   useEffect(() => {
-    if (!isPanning && !dragState) return;
+    if (!isPanning && !isDragging) return;
 
     const handleMove = (e: MouseEvent) => {
-      if (isPanning && panStartRef.current) {
-        const dx = e.clientX - panStartRef.current.mx;
-        const dy = e.clientY - panStartRef.current.my;
+      const panStart = panStartRef.current;
+      if (isPanningRef.current && panStart) {
+        const nextX = panStart.cx + (e.clientX - panStart.mx);
+        const nextY = panStart.cy + (e.clientY - panStart.my);
         onCameraChange((prev) => ({
           ...prev,
-          x: panStartRef.current!.cx + dx,
-          y: panStartRef.current!.cy + dy,
+          x: nextX,
+          y: nextY,
         }));
-      } else if (dragState) {
-        const dist = Math.hypot(e.clientX - dragState.startX, e.clientY - dragState.startY);
-        const active = dragState.active || dist > 8;
+        return;
+      }
+
+      const currentDrag = dragStateRef.current;
+      if (currentDrag) {
+        const dist = Math.hypot(e.clientX - currentDrag.startX, e.clientY - currentDrag.startY);
+        const active = currentDrag.active || dist > 8;
         let dropTargetId: string | null = null;
 
         if (active && viewportRef.current) {
           const rect = viewportRef.current.getBoundingClientRect();
-          const wx = (e.clientX - rect.left - camera.x) / camera.zoom;
-          const wy = (e.clientY - rect.top - camera.y) / camera.zoom;
-          const draggedNode = layoutResult.nodeMap.get(dragState.nodeId)?.node;
+          const cam = cameraRef.current;
+          const layout = layoutResultRef.current;
+          const wx = (e.clientX - rect.left - cam.x) / cam.zoom;
+          const wy = (e.clientY - rect.top - cam.y) / cam.zoom;
+          const draggedNode = layout.nodeMap.get(currentDrag.nodeId)?.node;
 
-          for (const candidate of layoutResult.nodes) {
-            if (candidate.id === dragState.nodeId) continue;
+          for (const candidate of layout.nodes) {
+            if (candidate.id === currentDrag.nodeId) continue;
             if (draggedNode && isDescendant(draggedNode, candidate.id)) continue;
             if (
               wx >= candidate.x - 10 &&
@@ -222,40 +258,55 @@ export const Canvas: React.FC<CanvasProps> = ({
           }
         }
 
-        setDragState((prev) =>
-          prev
-            ? {
-                ...prev,
-                curX: e.clientX,
-                curY: e.clientY,
-                active,
-                dropTargetId,
-              }
-            : null,
-        );
+        const nextDrag: DragState = {
+          ...currentDrag,
+          curX: e.clientX,
+          curY: e.clientY,
+          active,
+          dropTargetId,
+        };
+        dragStateRef.current = nextDrag;
+        setDragState(nextDrag);
       }
     };
 
     const handleUp = () => {
-      if (isPanning) {
-        setIsPanning(false);
+      if (isPanningRef.current) {
+        isPanningRef.current = false;
         panStartRef.current = null;
+        setIsPanning(false);
       }
-      if (dragState) {
-        if (dragState.active && dragState.dropTargetId) {
-          onReparentNode(dragState.nodeId, dragState.dropTargetId);
+      const currentDrag = dragStateRef.current;
+      if (currentDrag) {
+        dragStateRef.current = null;
+        setDragState(null);
+        if (currentDrag.active && currentDrag.dropTargetId) {
+          onReparentNodeRef.current(currentDrag.nodeId, currentDrag.dropTargetId);
         }
+      }
+    };
+
+    const handleWindowBlur = () => {
+      if (isPanningRef.current) {
+        isPanningRef.current = false;
+        panStartRef.current = null;
+        setIsPanning(false);
+      }
+      if (dragStateRef.current) {
+        dragStateRef.current = null;
         setDragState(null);
       }
     };
 
     window.addEventListener('mousemove', handleMove);
     window.addEventListener('mouseup', handleUp);
+    window.addEventListener('blur', handleWindowBlur);
     return () => {
       window.removeEventListener('mousemove', handleMove);
       window.removeEventListener('mouseup', handleUp);
+      window.removeEventListener('blur', handleWindowBlur);
     };
-  }, [isPanning, dragState, camera, layoutResult, onCameraChange, onReparentNode, viewportRef]);
+  }, [isPanning, isDragging, onCameraChange, viewportRef]);
 
   const matchSet = useMemo(() => new Set(findMatches), [findMatches]);
 
@@ -263,6 +314,8 @@ export const Canvas: React.FC<CanvasProps> = ({
     if (!focusNodeId) return [];
     return getPathToNode(map.root, focusNodeId);
   }, [map.root, focusNodeId]);
+
+  const hasFocusPill = Boolean(focusNodeId && focusTrail.length > 0);
 
   const bgClass =
     map.settings.background === 'grid'
@@ -284,8 +337,13 @@ export const Canvas: React.FC<CanvasProps> = ({
       onMouseDown={handleViewportMouseDown}
     >
       {/* Focus Mode Breadcrumb Pill */}
-      {focusNodeId && focusTrail.length > 0 && (
-        <div className="focus-pill floating-chrome" role="navigation" aria-label="Focus branch">
+      {hasFocusPill && (
+        <div
+          className="focus-pill floating-chrome"
+          role="navigation"
+          aria-label="Focus branch"
+          onMouseDown={(e) => e.stopPropagation()}
+        >
           <Focus size={14} style={{ color: 'var(--accent-text)' }} />
           {focusTrail.map((crumb, i) => {
             const isLast = i === focusTrail.length - 1;
@@ -296,6 +354,7 @@ export const Canvas: React.FC<CanvasProps> = ({
                   <span className="focus-crumb-current">{crumb.text || 'Branch'}</span>
                 ) : (
                   <button
+                    type="button"
                     className="focus-crumb-btn"
                     onClick={() => onFocusNode(i === 0 ? null : crumb.id)}
                   >
@@ -306,6 +365,7 @@ export const Canvas: React.FC<CanvasProps> = ({
             );
           })}
           <button
+            type="button"
             className="tree-mini-btn"
             title="Exit focus mode (Ctrl+.)"
             onClick={() => onFocusNode(null)}
@@ -317,7 +377,10 @@ export const Canvas: React.FC<CanvasProps> = ({
 
       {/* Find Bar Overlay */}
       {findOpen && (
-        <div className="find-pill floating-chrome">
+        <div
+          className={`find-pill floating-chrome ${hasFocusPill ? 'with-focus-pill' : ''}`}
+          onMouseDown={(e) => e.stopPropagation()}
+        >
           <Search size={14} style={{ color: 'var(--text-muted)' }} />
           <input
             ref={findInputRef}
@@ -326,7 +389,9 @@ export const Canvas: React.FC<CanvasProps> = ({
             value={findQuery}
             onChange={(e) => onFindQueryChange(e.target.value)}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
               if (e.key === 'Escape') {
+                e.preventDefault();
                 e.stopPropagation();
                 onCloseFind();
               } else if (e.key === 'Enter') {
@@ -343,13 +408,28 @@ export const Canvas: React.FC<CanvasProps> = ({
                 : '0 / 0'
               : ''}
           </span>
-          <button className="tree-mini-btn" onClick={() => onFindStep(-1)} title="Previous match">
+          <button
+            type="button"
+            className="tree-mini-btn"
+            onClick={() => onFindStep(-1)}
+            title="Previous match"
+          >
             <ChevronUp size={14} />
           </button>
-          <button className="tree-mini-btn" onClick={() => onFindStep(1)} title="Next match">
+          <button
+            type="button"
+            className="tree-mini-btn"
+            onClick={() => onFindStep(1)}
+            title="Next match"
+          >
             <ChevronDown size={14} />
           </button>
-          <button className="tree-mini-btn" onClick={onCloseFind} title="Close find">
+          <button
+            type="button"
+            className="tree-mini-btn"
+            onClick={onCloseFind}
+            title="Close find"
+          >
             <X size={14} />
           </button>
         </div>
@@ -437,13 +517,14 @@ export const Canvas: React.FC<CanvasProps> = ({
 
                 e.stopPropagation();
                 if (editingId && editingId !== n.id) {
+                  editCommittedRef.current = true;
                   onCommitEdit('stay');
                 }
                 onSelectNode(n.id);
 
                 // Start potential drag-to-reparent for non-root nodes
                 if (n.depth > 0) {
-                  setDragState({
+                  const initialDrag: DragState = {
                     nodeId: n.id,
                     label: n.node.text || 'Idea',
                     color: n.color,
@@ -453,10 +534,14 @@ export const Canvas: React.FC<CanvasProps> = ({
                     curY: e.clientY,
                     active: false,
                     dropTargetId: null,
-                  });
+                  };
+                  dragStateRef.current = initialDrag;
+                  setDragState(initialDrag);
                 }
               }}
               onDoubleClick={(e) => {
+                if (isEditing) return;
+                if ((e.target as HTMLElement).closest('.collapse-badge')) return;
                 e.stopPropagation();
                 onStartEdit(n.id);
               }}
@@ -471,13 +556,29 @@ export const Canvas: React.FC<CanvasProps> = ({
                   placeholder="Type idea..."
                   onChange={(e) => onEditingDraftChange(e.target.value)}
                   onMouseDown={(e) => e.stopPropagation()}
+                  onDoubleClick={(e) => e.stopPropagation()}
+                  onCompositionStart={() => {
+                    isComposingRef.current = true;
+                  }}
+                  onCompositionEnd={() => {
+                    isComposingRef.current = false;
+                  }}
+                  onBlur={() => {
+                    if (editCommittedRef.current) return;
+                    editCommittedRef.current = true;
+                    onCommitEdit('stay');
+                  }}
                   onKeyPress={(e) => {
+                    if (isComposingRef.current || e.nativeEvent.isComposing || e.keyCode === 229) {
+                      return;
+                    }
                     if (e.key === 'Enter' && !e.shiftKey) {
                       e.preventDefault();
                     }
                   }}
                   onBeforeInput={(e) => {
                     const native = e.nativeEvent as InputEvent;
+                    if (isComposingRef.current || native.isComposing) return;
                     if (
                       native.inputType === 'insertLineBreak' &&
                       !shiftHeldRef.current
@@ -486,16 +587,29 @@ export const Canvas: React.FC<CanvasProps> = ({
                     }
                   }}
                   onKeyDown={(e) => {
+                    const mod = e.metaKey || e.ctrlKey;
+                    const lower = e.key.toLowerCase();
+                    // Allow top-level save/export/palette/find shortcuts to bubble to App
+                    if (mod && !e.altKey && (lower === 's' || lower === 'e' || lower === 'k' || lower === 'f')) {
+                      return;
+                    }
+
                     e.stopPropagation();
+                    if (isComposingRef.current || e.nativeEvent.isComposing || e.keyCode === 229) {
+                      return;
+                    }
                     shiftHeldRef.current = e.shiftKey;
                     if (e.key === 'Tab') {
                       e.preventDefault();
+                      editCommittedRef.current = true;
                       onCommitEdit('tab-child');
                     } else if (e.key === 'Enter' && !e.shiftKey) {
                       e.preventDefault();
+                      editCommittedRef.current = true;
                       onCommitEdit('enter-sibling');
                     } else if (e.key === 'Escape') {
                       e.preventDefault();
+                      editCommittedRef.current = true;
                       onCommitEdit('cancel');
                     }
                   }}

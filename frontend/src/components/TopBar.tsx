@@ -89,7 +89,8 @@ interface TopBarProps {
   hasOpenMap: boolean;
   onToggleSidebar: () => void;
   onToggleOutline: () => void;
-  onRenameMapTitle: (newTitle: string) => void;
+  onRenameMapTitle: (newTitle: string) => Promise<boolean> | void;
+  onRetrySave?: () => void;
   onUndo: () => void;
   onRedo: () => void;
   onChangeLayout: (layout: LayoutType) => void;
@@ -118,6 +119,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onToggleSidebar,
   onToggleOutline,
   onRenameMapTitle,
+  onRetrySave,
   onUndo,
   onRedo,
   onChangeLayout,
@@ -129,15 +131,14 @@ export const TopBar: React.FC<TopBarProps> = ({
   onOpenVaultModal,
   onToggleInspector,
 }) => {
-  const [editingTitle, setEditingTitle] = useState(false);
-  const [titleDraft, setTitleDraft] = useState(mapTitle ?? '');
+  const [editingForPath, setEditingForPath] = useState<string | null>(null);
+  const [titleDraft, setTitleDraft] = useState('');
   const [layoutMenuOpen, setLayoutMenuOpen] = useState(false);
   const layoutMenuRef = useRef<HTMLDivElement | null>(null);
   const titleInputRef = useRef<HTMLInputElement | null>(null);
+  const titleCommittedRef = useRef(false);
 
-  useEffect(() => {
-    setTitleDraft(mapTitle ?? '');
-  }, [mapTitle]);
+  const editingTitle = editingForPath !== null && editingForPath === mapPath;
 
   useEffect(() => {
     if (editingTitle && titleInputRef.current) {
@@ -165,11 +166,26 @@ export const TopBar: React.FC<TopBarProps> = ({
 
   const activeLayoutMeta = LAYOUT_OPTIONS.find((l) => l.id === layout) ?? LAYOUT_OPTIONS[0];
 
-  const commitTitle = () => {
-    setEditingTitle(false);
+  const beginEditTitle = () => {
+    titleCommittedRef.current = false;
+    setTitleDraft(mapTitle ?? '');
+    setEditingForPath(mapPath);
+  };
+
+  const commitTitle = async () => {
+    if (titleCommittedRef.current) return;
+    titleCommittedRef.current = true;
+    setEditingForPath(null);
     const trimmed = titleDraft.trim();
     if (trimmed && trimmed !== mapTitle) {
-      onRenameMapTitle(trimmed);
+      try {
+        const ok = await onRenameMapTitle(trimmed);
+        if (ok === false) {
+          setTitleDraft(mapTitle ?? '');
+        }
+      } catch {
+        setTitleDraft(mapTitle ?? '');
+      }
     } else {
       setTitleDraft(mapTitle ?? '');
     }
@@ -220,13 +236,18 @@ export const TopBar: React.FC<TopBarProps> = ({
                   className="map-title-input"
                   value={titleDraft}
                   onChange={(e) => setTitleDraft(e.target.value)}
-                  onBlur={commitTitle}
+                  onBlur={() => void commitTitle()}
                   onKeyDown={(e) => {
                     e.stopPropagation();
-                    if (e.key === 'Enter') commitTitle();
-                    if (e.key === 'Escape') {
+                    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void commitTitle();
+                    } else if (e.key === 'Escape') {
+                      e.preventDefault();
+                      titleCommittedRef.current = true;
                       setTitleDraft(mapTitle ?? '');
-                      setEditingTitle(false);
+                      setEditingForPath(null);
                     }
                   }}
                 />
@@ -235,7 +256,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                   id="btn-map-title"
                   className="map-title-btn"
                   title="Click to rename map file"
-                  onClick={() => setEditingTitle(true)}
+                  onClick={beginEditTitle}
                 >
                   {mapTitle}
                 </button>
@@ -252,21 +273,32 @@ export const TopBar: React.FC<TopBarProps> = ({
       {/* Centre: Save Status */}
       <div className="topbar-center">
         {hasOpenMap && (
-          <div className={`save-status ${saveStatus === 'error' ? 'error' : ''}`}>
-            {saveStatus === 'saving' || saveStatus === 'dirty' ? (
-              <>
-                <Loader2 size={13} style={{ animation: 'spin 1s linear infinite' }} />
-                <span>Saving…</span>
-              </>
-            ) : saveStatus === 'error' ? (
-              <span>Save failed</span>
-            ) : (
-              <>
-                <Check size={13} />
-                <span>Saved</span>
-              </>
-            )}
-          </div>
+          saveStatus === 'error' && onRetrySave ? (
+            <button
+              type="button"
+              className="save-status error save-status-btn"
+              title="Click to retry saving (Ctrl+S)"
+              onClick={onRetrySave}
+            >
+              <span>Save failed · Retry</span>
+            </button>
+          ) : (
+            <div className={`save-status ${saveStatus === 'error' ? 'error' : ''}`}>
+              {saveStatus === 'saving' || saveStatus === 'dirty' ? (
+                <>
+                  <Loader2 size={13} style={{ animation: 'spin 1s linear infinite' }} />
+                  <span>Saving…</span>
+                </>
+              ) : saveStatus === 'error' ? (
+                <span>Save failed</span>
+              ) : (
+                <>
+                  <Check size={13} />
+                  <span>Saved</span>
+                </>
+              )}
+            </div>
+          )
         )}
       </div>
 

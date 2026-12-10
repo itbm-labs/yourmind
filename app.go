@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"sync"
 
 	"github.com/itbm-labs/yourmind/internal/model"
 	"github.com/itbm-labs/yourmind/internal/vault"
@@ -11,17 +13,20 @@ import (
 
 // App exposes local vault and mind map operations to the Wails desktop frontend.
 type App struct {
+	mu  sync.RWMutex
 	ctx context.Context
 	svc *vault.Service
 }
 
-// NewApp constructs a Wails-bound App backed by the shared vault service.
+// NewApp constructs a Wails-bound App backed by the local vault service.
 func NewApp(svc *vault.Service) *App {
 	return &App{svc: svc}
 }
 
 func (a *App) startup(ctx context.Context) {
+	a.mu.Lock()
 	a.ctx = ctx
+	a.mu.Unlock()
 }
 
 // GetState returns registered vaults, active vault, last map path, and UI preferences.
@@ -36,10 +41,16 @@ func (a *App) SetColorMode(mode string) error {
 
 // PickVaultFolder opens the native OS folder chooser dialog so the user can pick a vault directory.
 func (a *App) PickVaultFolder(title string) (string, error) {
+	a.mu.RLock()
+	ctx := a.ctx
+	a.mu.RUnlock()
+	if ctx == nil {
+		return "", errors.New("desktop runtime is not ready")
+	}
 	if title == "" {
 		title = "Choose a folder to open as a YourMind vault"
 	}
-	selected, err := wailsruntime.OpenDirectoryDialog(a.ctx, wailsruntime.OpenDialogOptions{
+	selected, err := wailsruntime.OpenDirectoryDialog(ctx, wailsruntime.OpenDialogOptions{
 		Title:                title,
 		CanCreateDirectories: true,
 	})
@@ -112,14 +123,4 @@ func (a *App) DuplicateMap(vaultID, sourceRel string) (model.OpenMapResponse, er
 // DeleteEntry deletes a file or folder inside the vault.
 func (a *App) DeleteEntry(vaultID, relPath string) error {
 	return a.svc.DeleteEntry(vaultID, relPath)
-}
-
-// BrowseLocalDirs lists subdirectories of a local OS directory.
-func (a *App) BrowseLocalDirs(rawPath string) (model.DirListing, error) {
-	return a.svc.BrowseLocalDirs(rawPath)
-}
-
-// CreateLocalDir creates a local OS directory.
-func (a *App) CreateLocalDir(parentPath, folderName string) (string, error) {
-	return a.svc.CreateLocalDir(parentPath, folderName)
 }

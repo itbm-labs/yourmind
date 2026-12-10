@@ -36,9 +36,9 @@ interface VaultSidebarProps {
   onOpenVaultModal: () => void;
   onRefreshTree: () => void;
   onOpenMap: (relPath: string) => void;
-  onCreateMap: (folderRel: string, title: string) => Promise<void>;
-  onCreateFolder: (parentRel: string, name: string) => Promise<void>;
-  onRenameEntry: (relPath: string, newName: string) => Promise<void>;
+  onCreateMap: (folderRel: string, title: string) => Promise<boolean | void>;
+  onCreateFolder: (parentRel: string, name: string) => Promise<string | null>;
+  onRenameEntry: (relPath: string, newName: string) => Promise<boolean | void>;
   onMoveEntry: (sourceRel: string, targetFolderRel: string) => Promise<void>;
   onDuplicateMap: (relPath: string) => Promise<void>;
   onDeleteEntry: (relPath: string, isDir: boolean, label: string) => Promise<void>;
@@ -51,6 +51,8 @@ interface VaultSidebarProps {
   onDoubleClickNode: (id: string) => void;
   onToggleNodeCollapse: (id: string) => void;
 }
+
+const YOURMIND_DRAG_MIME = 'application/x-yourmind-entry';
 
 function filterTree(entries: TreeEntry[], query: string): TreeEntry[] {
   const q = query.trim().toLowerCase();
@@ -124,14 +126,35 @@ export const VaultSidebar: React.FC<VaultSidebarProps> = ({
 
   const vaultMenuRef = useRef<HTMLDivElement | null>(null);
   const importInputRef = useRef<HTMLInputElement | null>(null);
+  const createSubmittedRef = useRef(false);
+  const renameSubmittedRef = useRef(false);
 
-  // Auto-expand folders on initial load and ensure ancestors of activeMapPath are open
+  // Reset folder expansion and inline state whenever the active vault changes
+  const activeVaultId = activeVault?.id ?? '';
   const hasAutoExpandedRef = useRef(false);
+  const lastAutoExpandedVaultRef = useRef<string | null>(null);
+
   useEffect(() => {
+    hasAutoExpandedRef.current = false;
+    lastAutoExpandedVaultRef.current = null;
+    setExpandedFolders(new Set());
+    setCreating(null);
+    setRenaming(null);
+    setOpenMenuPath(null);
+    setFilterQuery('');
+  }, [activeVaultId]);
+
+  // Auto-expand folders on initial load for each vault and ensure ancestors of activeMapPath are open
+  useEffect(() => {
+    if (!activeVaultId) return;
     setExpandedFolders((prev) => {
       const next = new Set(prev);
-      if (!hasAutoExpandedRef.current && tree.length > 0) {
+      if (
+        (!hasAutoExpandedRef.current || lastAutoExpandedVaultRef.current !== activeVaultId) &&
+        tree.length > 0
+      ) {
         hasAutoExpandedRef.current = true;
+        lastAutoExpandedVaultRef.current = activeVaultId;
         for (const fp of collectFolderPaths(tree)) {
           next.add(fp);
         }
@@ -146,7 +169,7 @@ export const VaultSidebar: React.FC<VaultSidebarProps> = ({
       }
       return next;
     });
-  }, [tree, activeMapPath]);
+  }, [activeVaultId, tree, activeMapPath]);
 
   useEffect(() => {
     const closeMenus = (e: MouseEvent) => {
@@ -179,15 +202,17 @@ export const VaultSidebar: React.FC<VaultSidebarProps> = ({
     }
     setOpenMenuPath(null);
     setRenaming(null);
+    createSubmittedRef.current = false;
     setCreating({
       kind,
       parentRel,
-      draft: kind === 'map' ? '' : '',
+      draft: '',
     });
   };
 
   const submitCreate = async () => {
-    if (!creating) return;
+    if (createSubmittedRef.current || !creating) return;
+    createSubmittedRef.current = true;
     const name = creating.draft.trim();
     const { kind, parentRel } = creating;
     setCreating(null);
@@ -195,13 +220,26 @@ export const VaultSidebar: React.FC<VaultSidebarProps> = ({
     if (kind === 'map') {
       await onCreateMap(parentRel, name);
     } else {
-      await onCreateFolder(parentRel, name);
-      setExpandedFolders((prev) => new Set(prev).add(parentRel ? `${parentRel}/${name}` : name));
+      const createdPath = await onCreateFolder(parentRel, name);
+      if (createdPath) {
+        setExpandedFolders((prev) => {
+          const next = new Set(prev);
+          const parts = createdPath.split('/');
+          let acc = '';
+          for (const part of parts) {
+            if (!part) continue;
+            acc = acc ? `${acc}/${part}` : part;
+            next.add(acc);
+          }
+          return next;
+        });
+      }
     }
   };
 
   const submitRename = async () => {
-    if (!renaming) return;
+    if (renameSubmittedRef.current || !renaming) return;
+    renameSubmittedRef.current = true;
     const name = renaming.draft.trim();
     const targetPath = renaming.path;
     setRenaming(null);
@@ -229,11 +267,18 @@ export const VaultSidebar: React.FC<VaultSidebarProps> = ({
             placeholder={creating.kind === 'folder' ? 'Folder name...' : 'Map title...'}
             value={creating.draft}
             onChange={(e) => setCreating({ ...creating, draft: e.target.value })}
-            onBlur={submitCreate}
+            onBlur={() => void submitCreate()}
             onKeyDown={(e) => {
               e.stopPropagation();
-              if (e.key === 'Enter') void submitCreate();
-              if (e.key === 'Escape') setCreating(null);
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                void submitCreate();
+              } else if (e.key === 'Escape') {
+                e.preventDefault();
+                createSubmittedRef.current = true;
+                setCreating(null);
+              }
             }}
           />
         </div>
@@ -271,7 +316,7 @@ export const VaultSidebar: React.FC<VaultSidebarProps> = ({
             onDragStart={(e) => {
               e.stopPropagation();
               setDraggedPath(entry.path);
-              e.dataTransfer.setData('text/plain', entry.path);
+              e.dataTransfer.setData(YOURMIND_DRAG_MIME, entry.path);
               e.dataTransfer.effectAllowed = 'move';
             }}
             onDragEnd={() => {
@@ -280,7 +325,7 @@ export const VaultSidebar: React.FC<VaultSidebarProps> = ({
             }}
             onDragOver={(e) => {
               if (!entry.isDir || !draggedPath || draggedPath === entry.path) return;
-              if (draggedPath && entry.path.startsWith(draggedPath + '/')) return;
+              if (entry.path.startsWith(draggedPath + '/')) return;
               e.preventDefault();
               e.stopPropagation();
               setDragOverFolder(entry.path);
@@ -290,12 +335,13 @@ export const VaultSidebar: React.FC<VaultSidebarProps> = ({
             }}
             onDrop={(e) => {
               if (!entry.isDir) return;
+              const src = e.dataTransfer.getData(YOURMIND_DRAG_MIME) || draggedPath;
+              if (!src) return;
               e.preventDefault();
               e.stopPropagation();
-              const src = e.dataTransfer.getData('text/plain') || draggedPath;
               setDraggedPath(null);
               setDragOverFolder(null);
-              if (src && src !== entry.path && !entry.path.startsWith(src + '/')) {
+              if (src !== entry.path && !entry.path.startsWith(src + '/')) {
                 void onMoveEntry(src, entry.path);
                 setExpandedFolders((prev) => new Set(prev).add(entry.path));
               }
@@ -344,11 +390,18 @@ export const VaultSidebar: React.FC<VaultSidebarProps> = ({
                   value={renaming.draft}
                   onChange={(e) => setRenaming({ ...renaming, draft: e.target.value })}
                   onClick={(e) => e.stopPropagation()}
-                  onBlur={submitRename}
+                  onBlur={() => void submitRename()}
                   onKeyDown={(e) => {
                     e.stopPropagation();
-                    if (e.key === 'Enter') void submitRename();
-                    if (e.key === 'Escape') setRenaming(null);
+                    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void submitRename();
+                    } else if (e.key === 'Escape') {
+                      e.preventDefault();
+                      renameSubmittedRef.current = true;
+                      setRenaming(null);
+                    }
                   }}
                 />
               ) : (
@@ -419,6 +472,8 @@ export const VaultSidebar: React.FC<VaultSidebarProps> = ({
                         className="dropdown-item"
                         onClick={() => {
                           setOpenMenuPath(null);
+                          setCreating(null);
+                          renameSubmittedRef.current = false;
                           setRenaming({ path: entry.path, draft: entry.name });
                         }}
                       >
@@ -727,6 +782,13 @@ export const VaultSidebar: React.FC<VaultSidebarProps> = ({
                 placeholder="Filter folders & maps..."
                 value={filterQuery}
                 onChange={(e) => setFilterQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                  if (e.key === 'Escape' && filterQuery) {
+                    e.stopPropagation();
+                    setFilterQuery('');
+                  }
+                }}
               />
             </div>
 
@@ -763,11 +825,12 @@ export const VaultSidebar: React.FC<VaultSidebarProps> = ({
               if (e.target === e.currentTarget) setDragOverFolder(null);
             }}
             onDrop={(e) => {
+              const src = e.dataTransfer.getData(YOURMIND_DRAG_MIME) || draggedPath;
+              if (!src) return;
               e.preventDefault();
-              const src = e.dataTransfer.getData('text/plain') || draggedPath;
               setDraggedPath(null);
               setDragOverFolder(null);
-              if (src && src.includes('/')) {
+              if (src.includes('/')) {
                 void onMoveEntry(src, '');
               }
             }}

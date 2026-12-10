@@ -37,11 +37,32 @@ export const Minimap: React.FC<MinimapProps> = ({
   const panFromClient = (clientX: number, clientY: number) => {
     const svg = svgRef.current;
     if (!svg) return;
+
+    const ctm = svg.getScreenCTM?.();
+    if (ctm) {
+      try {
+        const pt = svg.createSVGPoint();
+        pt.x = clientX;
+        pt.y = clientY;
+        const worldPt = pt.matrixTransform(ctm.inverse());
+        if (Number.isFinite(worldPt.x) && Number.isFinite(worldPt.y)) {
+          onPanToWorld(worldPt.x, worldPt.y);
+          return;
+        }
+      } catch {
+        // Fall through to uniform preserveAspectRatio="xMidYMid meet" calculation
+      }
+    }
+
     const rect = svg.getBoundingClientRect();
-    const rx = (clientX - rect.left) / rect.width;
-    const ry = (clientY - rect.top) / rect.height;
-    const worldX = minX + rx * width;
-    const worldY = minY + ry * height;
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const scale = Math.min(rect.width / width, rect.height / height);
+    const renderedW = width * scale;
+    const renderedH = height * scale;
+    const offsetX = (rect.width - renderedW) / 2;
+    const offsetY = (rect.height - renderedH) / 2;
+    const worldX = minX + (clientX - rect.left - offsetX) / scale;
+    const worldY = minY + (clientY - rect.top - offsetY) / scale;
     onPanToWorld(worldX, worldY);
   };
 
@@ -53,6 +74,7 @@ export const Minimap: React.FC<MinimapProps> = ({
         viewBox={`${minX} ${minY} ${width} ${height}`}
         preserveAspectRatio="xMidYMid meet"
         onMouseDown={(e) => {
+          e.stopPropagation();
           draggingRef.current = true;
           panFromClient(e.clientX, e.clientY);
         }}

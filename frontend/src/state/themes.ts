@@ -48,11 +48,36 @@ export const COLOR_THEMES: ColorTheme[] = [
 
 export const DEFAULT_CUSTOM_PALETTE = [...COLOR_THEMES[0].light];
 
-export function getActivePalette(settings: MapSettings, isDark: boolean): string[] {
-  if (settings.theme === 'custom' && settings.customPalette && settings.customPalette.length >= 8) {
-    return settings.customPalette;
+const HEX_COLOR_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
+
+/**
+ * Validates a CSS hex colour strictly (`#RGB` or `#RRGGBB`), trimming
+ * surrounding whitespace. Returns `fallback` (defaulting to `''`) when
+ * the value is not a valid hex colour string.
+ */
+export function sanitiseHexColor(hex: unknown, fallback = ''): string {
+  if (typeof hex === 'string') {
+    const trimmed = hex.trim();
+    if (HEX_COLOR_RE.test(trimmed)) {
+      return trimmed;
+    }
   }
-  const found = COLOR_THEMES.find((t) => t.id === settings.theme) ?? COLOR_THEMES[0];
+  if (fallback === '') return '';
+  const trimmedFallback = fallback.trim();
+  return HEX_COLOR_RE.test(trimmedFallback) ? trimmedFallback : '';
+}
+
+export function getActivePalette(settings: MapSettings, isDark: boolean): string[] {
+  if (
+    settings?.theme === 'custom' &&
+    Array.isArray(settings.customPalette) &&
+    settings.customPalette.length >= 8
+  ) {
+    return settings.customPalette
+      .slice(0, 8)
+      .map((hex, idx) => sanitiseHexColor(hex, DEFAULT_CUSTOM_PALETTE[idx]));
+  }
+  const found = COLOR_THEMES.find((t) => t.id === settings?.theme) ?? COLOR_THEMES[0];
   return isDark ? found.dark : found.light;
 }
 
@@ -61,7 +86,9 @@ export function getActivePalette(settings: MapSettings, isDark: boolean): string
  * for any hex fill colour using WCAG relative luminance.
  */
 export function getContrastTextColor(hex: string): string {
-  const clean = hex.replace('#', '');
+  const valid = sanitiseHexColor(hex);
+  if (!valid) return '#ffffff';
+  const clean = valid.slice(1);
   const full =
     clean.length === 3
       ? clean
@@ -69,7 +96,6 @@ export function getContrastTextColor(hex: string): string {
           .map((c) => c + c)
           .join('')
       : clean;
-  if (full.length !== 6) return '#ffffff';
   const r = parseInt(full.slice(0, 2), 16) / 255;
   const g = parseInt(full.slice(2, 4), 16) / 255;
   const b = parseInt(full.slice(4, 6), 16) / 255;

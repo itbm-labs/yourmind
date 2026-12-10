@@ -6,10 +6,16 @@ import '@fontsource/inter/700.css';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import './index.css';
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <App />
+    <ErrorBoundary
+      title="YourMind encountered an unexpected error"
+      description="Something went wrong while rendering the application. Your vault files on disk have not been affected."
+    >
+      <App />
+    </ErrorBoundary>
   </StrictMode>,
 );

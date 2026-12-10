@@ -4,12 +4,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sync"
 
 	"github.com/itbm-labs/yourmind/internal/model"
 )
+
+const maxConfigFileBytes = 10 << 20 // 10 MiB
 
 // Store manages local persistence of vault registrations and UI preferences.
 type Store struct {
@@ -37,7 +40,7 @@ func DefaultConfigDir() (string, error) {
 
 // NewStore loads or initialises the local config file inside configDir.
 func NewStore(configDir string) (*Store, error) {
-	if err := os.MkdirAll(configDir, 0o755); err != nil {
+	if err := os.MkdirAll(configDir, 0o700); err != nil {
 		return nil, fmt.Errorf("create config directory: %w", err)
 	}
 	s := &Store{
@@ -55,44 +58,112 @@ func NewStore(configDir string) (*Store, error) {
 }
 
 func (s *Store) load() error {
-	raw, err := os.ReadFile(s.configPath)
+	f, err := os.Open(s.configPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
 		return fmt.Errorf("read config: %w", err)
 	}
+	defer f.Close()
+
+	info, err := f.Stat()
+	if err != nil {
+		return fmt.Errorf("stat config: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return errors.New("config path is not a regular file")
+	}
+	if info.Size() > maxConfigFileBytes {
+		return fmt.Errorf("config file exceeds maximum size of %d bytes", maxConfigFileBytes)
+	}
+
+	raw, err := io.ReadAll(io.LimitReader(f, maxConfigFileBytes+1))
+	if err != nil {
+		return fmt.Errorf("read config: %w", err)
+	}
+	if int64(len(raw)) > maxConfigFileBytes {
+		return fmt.Errorf("config file exceeds maximum size of %d bytes", maxConfigFileBytes)
+	}
+
 	var loaded model.AppConfig
 	if err := json.Unmarshal(raw, &loaded); err != nil {
 		return fmt.Errorf("parse config: %w", err)
 	}
-	if loaded.Vaults == nil {
-		loaded.Vaults = []model.VaultInfo{}
-	}
-	if loaded.LastMapByVault == nil {
-		loaded.LastMapByVault = map[string]string{}
-	}
-	if loaded.ColorMode == "" {
-		loaded.ColorMode = "light"
-	}
+	normaliseAppConfig(&loaded)
 	s.data = loaded
 	return nil
 }
 
-func (s *Store) saveLocked() error {
-	raw, err := json.MarshalIndent(s.data, "", "  ")
+func normaliseAppConfig(cfg *model.AppConfig) {
+	if cfg.Vaults == nil {
+		cfg.Vaults = []model.VaultInfo{}
+	}
+	if cfg.LastMapByVault == nil {
+		cfg.LastMapByVault = map[string]string{}
+	}
+	if !model.IsValidColorMode(cfg.ColorMode) {
+		cfg.ColorMode = "light"
+	}
+}
+
+func cloneAppConfig(src model.AppConfig) model.AppConfig {
+	cp := model.AppConfig{
+		Vaults:         make([]model.VaultInfo, len(src.Vaults)),
+		ActiveVaultID:  src.ActiveVaultID,
+		LastMapByVault: make(map[string]string, len(src.LastMapByVault)),
+		ColorMode:      src.ColorMode,
+	}
+	copy(cp.Vaults, src.Vaults)
+	for k, v := range src.LastMapByVault {
+		cp.LastMapByVault[k] = v
+	}
+	return cp
+}
+
+func (s *Store) saveDataLocked(data model.AppConfig) error {
+	raw, err := json.MarshalIndent(data, "", "  ")
 	if err != nil {
 		return fmt.Errorf("encode config: %w", err)
 	}
 	raw = append(raw, '\n')
-	tmp := s.configPath + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o644); err != nil {
+
+	dir := filepath.Dir(s.configPath)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("ensure config directory: %w", err)
+	}
+
+	f, err := os.CreateTemp(dir, ".ymind-*.tmp")
+	if err != nil {
+		return fmt.Errorf("create temp config: %w", err)
+	}
+	tmpPath := f.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	if err := f.Chmod(0o600); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("set temp config permissions: %w", err)
+	}
+	if _, err := f.Write(raw); err != nil {
+		_ = f.Close()
 		return fmt.Errorf("write temp config: %w", err)
 	}
-	if err := os.Rename(tmp, s.configPath); err != nil {
-		_ = os.Remove(tmp)
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("sync temp config: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("close temp config: %w", err)
+	}
+	if err := os.Rename(tmpPath, s.configPath); err != nil {
 		return fmt.Errorf("commit config: %w", err)
 	}
+	cleanup = false
 	return nil
 }
 
@@ -101,26 +172,24 @@ func (s *Store) Snapshot() model.AppConfig {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	cp := model.AppConfig{
-		Vaults:         make([]model.VaultInfo, len(s.data.Vaults)),
-		ActiveVaultID:  s.data.ActiveVaultID,
-		LastMapByVault: make(map[string]string, len(s.data.LastMapByVault)),
-		ColorMode:      s.data.ColorMode,
-	}
-	copy(cp.Vaults, s.data.Vaults)
-	for k, v := range s.data.LastMapByVault {
-		cp.LastMapByVault[k] = v
-	}
-	return cp
+	return cloneAppConfig(s.data)
 }
 
 // Update mutates the configuration atomically and writes it to disk.
+// Changes are applied to a deep clone and only committed in memory after
+// persistence succeeds, so failed updates never leave memory diverged from disk.
 func (s *Store) Update(fn func(cfg *model.AppConfig) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if err := fn(&s.data); err != nil {
+	candidate := cloneAppConfig(s.data)
+	if err := fn(&candidate); err != nil {
 		return err
 	}
-	return s.saveLocked()
+	normaliseAppConfig(&candidate)
+	if err := s.saveDataLocked(candidate); err != nil {
+		return err
+	}
+	s.data = candidate
+	return nil
 }

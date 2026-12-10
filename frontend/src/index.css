@@ -123,6 +123,23 @@ button {
   cursor: pointer;
 }
 
+button:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.node-inline-editor:focus-visible,
+.find-input:focus-visible,
+.palette-input:focus-visible,
+.vault-search-input:focus-visible,
+.tree-inline-input:focus-visible,
+.map-title-input:focus-visible {
+  outline: none;
+}
+
 /* Custom thin scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
@@ -291,6 +308,11 @@ button {
   background: var(--surface-hover);
 }
 
+.btn-secondary:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
 .btn-danger {
   display: inline-flex;
   align-items: center;
@@ -380,6 +402,15 @@ button {
 .save-status.error {
   color: var(--danger);
   background: var(--danger-soft);
+}
+
+.save-status-btn {
+  border: none;
+  font-weight: 600;
+}
+
+.save-status-btn:hover {
+  filter: brightness(0.95);
 }
 
 /* Dropdown Popovers */
@@ -1184,7 +1215,7 @@ button {
 }
 
 .collapse-badge:hover {
-  transform: scale(1.12);
+  scale: 1.12;
 }
 
 /* Drag Ghost */
@@ -1249,6 +1280,11 @@ button {
   padding: 6px 10px;
   border-radius: 12px;
   z-index: 45;
+  transition: top 140ms ease;
+}
+
+.find-pill.with-focus-pill {
+  top: calc(var(--topbar-height) + var(--chrome-inset) * 2 + 48px);
 }
 
 .find-input {
@@ -1505,7 +1541,7 @@ kbd {
   font-weight: 600;
 }
 
-/* Vault Modal & Folder Browser */
+/* Vault Modal */
 .vault-list {
   display: flex;
   flex-direction: column;
@@ -1550,6 +1586,12 @@ kbd {
   white-space: nowrap;
 }
 
+.vault-path-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .form-field {
   display: flex;
   flex-direction: column;
@@ -1576,51 +1618,6 @@ kbd {
 .text-input:focus {
   border-color: var(--accent);
   box-shadow: 0 0 0 3px var(--accent-soft);
-}
-
-.dir-browser {
-  border: 1px solid var(--border);
-  border-radius: 11px;
-  overflow: hidden;
-  background: var(--surface-subtle);
-}
-
-.dir-browser-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 8px 10px;
-  background: var(--surface-solid);
-  border-bottom: 1px solid var(--border);
-  font-family: var(--font-mono);
-  font-size: 11.5px;
-  color: var(--text-secondary);
-}
-
-.dir-browser-list {
-  max-height: 195px;
-  overflow-y: auto;
-  padding: 4px;
-}
-
-.dir-item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  width: 100%;
-  padding: 7px 9px;
-  border: none;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--text-primary);
-  font-size: 13px;
-  text-align: left;
-}
-
-.dir-item:hover {
-  background: var(--surface-hover);
 }
 
 .badge-soft {
@@ -1652,10 +1649,15 @@ kbd {
   transition: border-color 120ms ease, background 120ms ease, transform 90ms ease;
 }
 
-.export-option:hover {
+.export-option:hover:not(:disabled) {
   border-color: var(--accent);
   background: var(--surface-active);
   transform: translateY(-1px);
+}
+
+.export-option:disabled {
+  opacity: 0.55;
+  cursor: default;
 }
 
 .export-option-title {
@@ -1728,6 +1730,43 @@ kbd {
   justify-content: center;
   gap: 10px;
   margin-top: 6px;
+}
+
+/* Error Boundary Recovery UI */
+.error-boundary-shell {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background-color: var(--canvas-bg);
+  background-image: var(--dot-svg);
+  background-size: 24px 24px;
+  z-index: 20;
+}
+
+.error-boundary-card {
+  max-width: 500px;
+}
+
+.error-boundary-icon {
+  width: 52px;
+  height: 52px;
+  border-radius: 14px;
+  background: var(--danger-soft);
+  color: var(--danger);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.error-boundary-detail {
+  width: 100%;
+  text-align: left;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  word-break: break-word;
 }
 
 /* Shortcuts Table */

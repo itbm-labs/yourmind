@@ -29,6 +29,7 @@ interface PaletteAction {
 
 interface CommandPaletteProps {
   tree: TreeEntry[];
+  hasActiveVault: boolean;
   hasOpenMap: boolean;
   onClose: () => void;
   onOpenMap: (path: string) => void;
@@ -60,6 +61,7 @@ function flattenMaps(entries: TreeEntry[]): TreeEntry[] {
 
 export const CommandPalette: React.FC<CommandPaletteProps> = ({
   tree,
+  hasActiveVault,
   hasOpenMap,
   onClose,
   onOpenMap,
@@ -79,6 +81,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     inputRef.current?.focus();
@@ -101,22 +104,22 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     }
 
     // Core commands
-    actions.push(
-      {
+    if (hasActiveVault) {
+      actions.push({
         id: 'cmd:new-map',
         group: 'Vault & files',
         label: 'New mind map in current folder',
         icon: <FilePlus size={14} />,
         run: onNewMap,
-      },
-      {
-        id: 'cmd:vaults',
-        group: 'Vault & files',
-        label: 'Switch or manage local vaults',
-        icon: <FolderOpen size={14} />,
-        run: onOpenVaultModal,
-      },
-    );
+      });
+    }
+    actions.push({
+      id: 'cmd:vaults',
+      group: 'Vault & files',
+      label: 'Switch or manage local vaults',
+      icon: <FolderOpen size={14} />,
+      run: onOpenVaultModal,
+    });
 
     if (hasOpenMap) {
       actions.push(
@@ -222,6 +225,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     return actions;
   }, [
     tree,
+    hasActiveVault,
     hasOpenMap,
     onOpenMap,
     onNewMap,
@@ -249,12 +253,18 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     );
   }, [allActions, query]);
 
+  const clampedActiveIndex =
+    filtered.length === 0 ? 0 : Math.min(activeIndex, filtered.length - 1);
+
   useEffect(() => {
-    setActiveIndex(0);
-  }, [query]);
+    const el = listRef.current?.querySelector<HTMLElement>(
+      `[data-palette-index="${clampedActiveIndex}"]`,
+    );
+    el?.scrollIntoView({ block: 'nearest' });
+  }, [clampedActiveIndex, filtered.length]);
 
   const runSelected = (item?: PaletteAction) => {
-    const target = item ?? filtered[activeIndex];
+    const target = item ?? filtered[clampedActiveIndex];
     if (!target) return;
     onClose();
     target.run();
@@ -281,17 +291,28 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
             className="palette-input"
             placeholder="Jump to a map, switch layout, or run a command..."
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setActiveIndex(0);
+            }}
             onKeyDown={(e) => {
               e.stopPropagation();
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
               if (e.key === 'Escape') {
+                e.preventDefault();
                 onClose();
               } else if (e.key === 'ArrowDown') {
                 e.preventDefault();
-                setActiveIndex((i) => Math.min(filtered.length - 1, i + 1));
+                setActiveIndex((i) => {
+                  const base = filtered.length === 0 ? 0 : Math.min(i, filtered.length - 1);
+                  return filtered.length === 0 ? 0 : Math.min(filtered.length - 1, base + 1);
+                });
               } else if (e.key === 'ArrowUp') {
                 e.preventDefault();
-                setActiveIndex((i) => Math.max(0, i - 1));
+                setActiveIndex((i) => {
+                  const base = filtered.length === 0 ? 0 : Math.min(i, filtered.length - 1);
+                  return Math.max(0, base - 1);
+                });
               } else if (e.key === 'Enter') {
                 e.preventDefault();
                 runSelected();
@@ -301,7 +322,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           <kbd>Esc</kbd>
         </div>
 
-        <div className="palette-list">
+        <div className="palette-list" ref={listRef}>
           {filtered.length === 0 ? (
             <div style={{ padding: 24, textAlign: 'center', fontSize: 13, color: 'var(--text-muted)' }}>
               No matching maps or commands.
@@ -313,7 +334,9 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                 {entries.map(({ action, flatIndex }) => (
                   <button
                     key={action.id}
-                    className={`palette-item ${flatIndex === activeIndex ? 'selected' : ''}`}
+                    type="button"
+                    data-palette-index={flatIndex}
+                    className={`palette-item ${flatIndex === clampedActiveIndex ? 'selected' : ''}`}
                     onMouseEnter={() => setActiveIndex(flatIndex)}
                     onClick={() => runSelected(action)}
                   >

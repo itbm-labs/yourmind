@@ -14,7 +14,7 @@ const GROUPS = [
       { label: 'Add sibling above', keys: ['Shift', 'Return'] },
       { label: 'New line whilst typing inside a node', keys: ['Shift', 'Return'] },
       { label: 'Edit selected node', keys: ['F2'] },
-      { label: 'Finish editing / discard empty node', keys: ['Esc'] },
+      { label: 'Cancel editing / discard new node', keys: ['Esc'] },
       { label: 'Duplicate branch', keys: ['Ctrl', 'D'] },
       { label: 'Delete selected branch', keys: ['Del'] },
     ],

@@ -21,7 +21,7 @@ func main() {
 		log.Fatalf("load config store: %v", err)
 	}
 
-	svc := vault.NewService(store, "desktop")
+	svc := vault.NewService(store)
 	app := NewApp(svc)
 
 	distFS, err := frontend.DistFS()
@@ -38,7 +38,7 @@ func main() {
 		AssetServer: &assetserver.Options{
 			Assets: distFS,
 		},
-		BackgroundColour: &options.RGBA{R: 248, G: 250, B: 252, A: 1},
+		BackgroundColour: options.NewRGB(248, 250, 252),
 		OnStartup:        app.startup,
 		Bind: []any{
 			app,

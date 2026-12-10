@@ -25,42 +25,70 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   const [transparent, setTransparent] = useState(false);
   const [scale, setScale] = useState<1 | 2 | 3>(2);
   const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
 
   const handlePng = async () => {
+    if (busy) return;
     try {
+      setBusy(true);
       setError(null);
       await exportAsPng(map, { dark: darkBg, transparent, scale });
       onExported(`Exported ${map.title}.png (${scale}×)`);
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'PNG export failed');
+    } finally {
+      setBusy(false);
     }
   };
 
   const handleSvg = () => {
-    exportAsSvg(map, { dark: darkBg, transparent });
-    onExported(`Exported ${map.title}.svg`);
-    onClose();
+    if (busy) return;
+    try {
+      setError(null);
+      exportAsSvg(map, { dark: darkBg, transparent });
+      onExported(`Exported ${map.title}.svg`);
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'SVG export failed');
+    }
   };
 
   const handleMarkdown = () => {
-    exportAsMarkdown(map);
-    onExported(`Exported ${map.title}.md`);
-    onClose();
+    if (busy) return;
+    try {
+      setError(null);
+      exportAsMarkdown(map);
+      onExported(`Exported ${map.title}.md`);
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Markdown export failed');
+    }
   };
 
   const handleJson = () => {
-    exportAsJson(map);
-    onExported(`Exported ${map.title}.ymind.json`);
-    onClose();
+    if (busy) return;
+    try {
+      setError(null);
+      exportAsJson(map);
+      onExported(`Exported ${map.title}.ymind.json`);
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'JSON export failed');
+    }
   };
 
   return (
-    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div
+      className="modal-backdrop"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget && !busy) onClose();
+      }}
+    >
       <div className="modal-card" role="dialog" aria-modal="true" aria-label="Export mind map">
         <div className="modal-header">
           <h2 className="modal-title">Export “{map.title}”</h2>
-          <button className="icon-btn" onClick={onClose} title="Close">
+          <button className="icon-btn" onClick={onClose} disabled={busy} title="Close">
             <X size={16} />
           </button>
         </div>
@@ -75,13 +103,17 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
               <div className="segmented">
                 <button
+                  type="button"
                   className={`segmented-btn ${!darkBg ? 'active' : ''}`}
+                  disabled={busy}
                   onClick={() => setDarkBg(false)}
                 >
                   Light
                 </button>
                 <button
+                  type="button"
                   className={`segmented-btn ${darkBg ? 'active' : ''}`}
+                  disabled={busy}
                   onClick={() => setDarkBg(true)}
                 >
                   Dark
@@ -92,7 +124,9 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                 {([1, 2, 3] as const).map((s) => (
                   <button
                     key={s}
+                    type="button"
                     className={`segmented-btn ${scale === s ? 'active' : ''}`}
+                    disabled={busy}
                     onClick={() => setScale(s)}
                   >
                     {s}× PNG
@@ -105,6 +139,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               <input
                 type="checkbox"
                 checked={transparent}
+                disabled={busy}
                 onChange={(e) => setTransparent(e.target.checked)}
               />
               <span>Transparent background</span>
@@ -112,17 +147,27 @@ export const ExportModal: React.FC<ExportModalProps> = ({
           </div>
 
           <div className="export-grid">
-            <button className="export-option" onClick={() => void handlePng()}>
+            <button
+              type="button"
+              className="export-option"
+              disabled={busy}
+              onClick={() => void handlePng()}
+            >
               <span className="export-option-title">
                 <ImageIcon size={16} style={{ color: 'var(--accent-text)' }} />
-                <span>PNG image</span>
+                <span>{busy ? 'Exporting PNG…' : 'PNG image'}</span>
               </span>
               <span className="export-option-desc">
                 Crisp {scale}× raster image for slides and notes.
               </span>
             </button>
 
-            <button className="export-option" onClick={handleSvg}>
+            <button
+              type="button"
+              className="export-option"
+              disabled={busy}
+              onClick={handleSvg}
+            >
               <span className="export-option-title">
                 <Code2 size={16} style={{ color: 'var(--accent-text)' }} />
                 <span>SVG vector</span>
@@ -132,7 +177,12 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               </span>
             </button>
 
-            <button className="export-option" onClick={handleMarkdown}>
+            <button
+              type="button"
+              className="export-option"
+              disabled={busy}
+              onClick={handleMarkdown}
+            >
               <span className="export-option-title">
                 <FileText size={16} style={{ color: 'var(--accent-text)' }} />
                 <span>Markdown (.md)</span>
@@ -142,7 +192,12 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               </span>
             </button>
 
-            <button className="export-option" onClick={handleJson}>
+            <button
+              type="button"
+              className="export-option"
+              disabled={busy}
+              onClick={handleJson}
+            >
               <span className="export-option-title">
                 <FileJson size={16} style={{ color: 'var(--accent-text)' }} />
                 <span>YourMind JSON</span>

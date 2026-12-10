@@ -1,0 +1,3 @@
+Placeholder file matched by //go:embed all:dist* in frontend/embed.go so Go
+builds, vet, and tests succeed on a clean checkout before frontend/dist is built.
+Do not delete.
