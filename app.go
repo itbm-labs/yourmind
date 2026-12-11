@@ -1,32 +1,23 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"fmt"
-	"sync"
+	"strings"
 
 	"github.com/itbm-labs/yourmind/internal/model"
 	"github.com/itbm-labs/yourmind/internal/vault"
-	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
+	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
-// App exposes local vault and mind map operations to the Wails desktop frontend.
+// App exposes local vault and mind map operations to the Wails v3 desktop frontend.
 type App struct {
-	mu  sync.RWMutex
-	ctx context.Context
 	svc *vault.Service
 }
 
-// NewApp constructs a Wails-bound App backed by the local vault service.
+// NewApp constructs a Wails-bound App service backed by the local vault service.
 func NewApp(svc *vault.Service) *App {
 	return &App{svc: svc}
-}
-
-func (a *App) startup(ctx context.Context) {
-	a.mu.Lock()
-	a.ctx = ctx
-	a.mu.Unlock()
 }
 
 // GetState returns registered vaults, active vault, last map path, and UI preferences.
@@ -41,20 +32,28 @@ func (a *App) SetColorMode(mode string) error {
 
 // PickVaultFolder opens the native OS folder chooser dialog so the user can pick a vault directory.
 func (a *App) PickVaultFolder(title string) (string, error) {
-	a.mu.RLock()
-	ctx := a.ctx
-	a.mu.RUnlock()
-	if ctx == nil {
+	wailsApp := application.Get()
+	if wailsApp == nil {
 		return "", errors.New("desktop runtime is not ready")
 	}
 	if title == "" {
 		title = "Choose a folder to open as a YourMind vault"
 	}
-	selected, err := wailsruntime.OpenDirectoryDialog(ctx, wailsruntime.OpenDialogOptions{
-		Title:                title,
-		CanCreateDirectories: true,
-	})
+	dialog := wailsApp.Dialog.OpenFile().
+		SetTitle(title).
+		SetMessage(title).
+		CanChooseDirectories(true).
+		CanChooseFiles(false).
+		CanCreateDirectories(true)
+	if win := wailsApp.Window.Current(); win != nil {
+		dialog.AttachToWindow(win)
+	}
+	selected, err := dialog.PromptForSingleSelection()
 	if err != nil {
+		// Cancelling the native Common Item Dialog on Windows returns "cancelled by user".
+		if strings.EqualFold(err.Error(), "cancelled by user") {
+			return "", nil
+		}
 		return "", fmt.Errorf("open directory dialog: %w", err)
 	}
 	return selected, nil

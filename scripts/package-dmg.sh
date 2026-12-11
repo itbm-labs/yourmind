@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-APP_PATH="build/bin/YourMind.app"
-OUTPUT_PATH="build/bin/YourMind-darwin-universal.dmg"
+APP_PATH="bin/YourMind.app"
+OUTPUT_PATH="bin/YourMind-darwin-universal.dmg"
 VOLNAME="YourMind"
 APP_VERSION=""
 BUILD_NUMBER=""
@@ -15,8 +15,8 @@ Package a built macOS .app bundle into a compressed UDZO .dmg with an
 /Applications drag-and-drop symlink and a SHA-256 checksum file.
 
 Options:
-  --app <path>           Path to the .app bundle (default: build/bin/YourMind.app)
-  --output <path>        Output .dmg path (default: build/bin/YourMind-darwin-universal.dmg)
+  --app <path>           Path to the .app bundle (default: bin/YourMind.app)
+  --output <path>        Output .dmg path (default: bin/YourMind-darwin-universal.dmg)
   --volname <name>       Mounted DMG volume name (default: YourMind)
   --version <ver>        Stamp CFBundleShortVersionString in Info.plist
   --build-number <num>   Stamp CFBundleVersion in Info.plist

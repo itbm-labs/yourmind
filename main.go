@@ -2,14 +2,36 @@ package main
 
 import (
 	"log"
+	"runtime"
 
 	"github.com/itbm-labs/yourmind/frontend"
 	"github.com/itbm-labs/yourmind/internal/config"
 	"github.com/itbm-labs/yourmind/internal/vault"
-	"github.com/wailsapp/wails/v2"
-	"github.com/wailsapp/wails/v2/pkg/options"
-	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
+	"github.com/wailsapp/wails/v3/pkg/application"
 )
+
+// buildDarwinMenu constructs a macOS application menu that keeps standard app,
+// window, and clipboard editing shortcuts (Cut/Copy/Paste/Select All) whilst
+// omitting Wails's default ViewMenu (which intercepts Cmd+0/+/-/R from the mind
+// map canvas), Edit Undo/Redo/Delete roles (which conflict with canvas undo and
+// Backspace node deletion), and HelpMenu (which links out to wails.io).
+func buildDarwinMenu() *application.Menu {
+	menu := application.NewMenu()
+	if application.Get() != nil {
+		menu.AddRole(application.AppMenu)
+	}
+	menu.AddRole(application.FileMenu)
+
+	editMenu := menu.AddSubmenu("Edit")
+	editMenu.AddRole(application.Cut)
+	editMenu.AddRole(application.Copy)
+	editMenu.AddRole(application.Paste)
+	editMenu.AddRole(application.PasteAndMatchStyle)
+	editMenu.AddRole(application.SelectAll)
+
+	menu.AddRole(application.WindowMenu)
+	return menu
+}
 
 func main() {
 	cfgDir, err := config.DefaultConfigDir()
@@ -22,29 +44,42 @@ func main() {
 	}
 
 	svc := vault.NewService(store)
-	app := NewApp(svc)
+	appService := NewApp(svc)
 
 	distFS, err := frontend.DistFS()
 	if err != nil {
 		log.Fatalf("load embedded frontend: %v", err)
 	}
 
-	err = wails.Run(&options.App{
-		Title:     "YourMind",
-		Width:     1360,
-		Height:    860,
-		MinWidth:  840,
-		MinHeight: 560,
-		AssetServer: &assetserver.Options{
-			Assets: distFS,
+	app := application.New(application.Options{
+		Name:        "YourMind",
+		Description: "Local-first desktop mind mapping with Obsidian-style vaults",
+		Services: []application.Service{
+			application.NewService(appService),
 		},
-		BackgroundColour: options.NewRGB(248, 250, 252),
-		OnStartup:        app.startup,
-		Bind: []any{
-			app,
+		Assets: application.AssetOptions{
+			Handler: application.AssetFileServerFS(distFS),
+		},
+		Mac: application.MacOptions{
+			ApplicationShouldTerminateAfterLastWindowClosed: true,
 		},
 	})
-	if err != nil {
+
+	if runtime.GOOS == "darwin" {
+		app.Menu.Set(buildDarwinMenu())
+	}
+
+	app.Window.NewWithOptions(application.WebviewWindowOptions{
+		Title:            "YourMind",
+		Width:            1360,
+		Height:           860,
+		MinWidth:         840,
+		MinHeight:        560,
+		BackgroundColour: application.NewRGB(248, 250, 252),
+		URL:              "/",
+	})
+
+	if err := app.Run(); err != nil {
 		log.Fatalf("wails run: %v", err)
 	}
 }

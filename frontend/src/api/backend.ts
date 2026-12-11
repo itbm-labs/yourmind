@@ -1,3 +1,6 @@
+import { Call, Dialogs } from '@wailsio/runtime';
+import * as AppBinding from '../../bindings/github.com/itbm-labs/yourmind/app';
+import type { AppState as BindingAppState } from '../../bindings/github.com/itbm-labs/yourmind/internal/model/models';
 import type {
   AppState,
   ColorMode,
@@ -7,80 +10,79 @@ import type {
   VaultInfo,
 } from '../types/mindmap';
 
-interface WailsAppBinding {
-  GetState(): Promise<AppState>;
-  SetColorMode(mode: string): Promise<void>;
-  PickVaultFolder(title: string): Promise<string>;
-  AddVault(
-    rawPath: string,
-    name: string,
-    createIfMissing: boolean,
-    seedSample: boolean,
-  ): Promise<VaultInfo>;
-  SwitchVault(vaultID: string): Promise<AppState>;
-  RenameVault(vaultID: string, newName: string): Promise<AppState>;
-  RemoveVault(vaultID: string): Promise<AppState>;
-  ListTree(vaultID: string): Promise<TreeEntry[]>;
-  CreateFolder(vaultID: string, parentRel: string, folderName: string): Promise<string>;
-  CreateMap(
-    vaultID: string,
-    folderRel: string,
-    title: string,
-    initial: MindMap | null,
-  ): Promise<OpenMapResponse>;
-  ReadMap(vaultID: string, relPath: string): Promise<OpenMapResponse>;
-  SaveMap(vaultID: string, relPath: string, doc: MindMap): Promise<MindMap>;
-  RenameEntry(vaultID: string, relPath: string, newName: string): Promise<string>;
-  MoveEntry(vaultID: string, sourceRel: string, targetFolderRel: string): Promise<string>;
-  DuplicateMap(vaultID: string, sourceRel: string): Promise<OpenMapResponse>;
-  DeleteEntry(vaultID: string, relPath: string): Promise<void>;
-}
-
-declare global {
-  interface Window {
-    go?: {
-      main?: {
-        App?: WailsAppBinding;
-      };
+interface DesktopBridgeWindow extends Window {
+  webkit?: {
+    messageHandlers?: {
+      external?: unknown;
     };
-  }
+  };
+  chrome?: {
+    webview?: unknown;
+  };
 }
 
-function requireWails(): WailsAppBinding {
-  const app = typeof window !== 'undefined' ? window.go?.main?.App : undefined;
-  if (!app) {
-    throw new Error(
-      'YourMind desktop runtime is unavailable. Please run YourMind as a native Wails desktop application.',
-    );
-  }
-  return app;
+function hasDesktopBridge(): boolean {
+  if (typeof window === 'undefined') return false;
+  const w = window as DesktopBridgeWindow;
+  return Boolean(w.webkit?.messageHandlers?.external || w.chrome?.webview);
 }
 
 function toError(err: unknown): Error {
+  if (!(err instanceof Call.RuntimeError) && !hasDesktopBridge()) {
+    return new Error(
+      'YourMind desktop runtime is unavailable. Please run YourMind as a native Wails desktop application.',
+    );
+  }
   if (err instanceof Error) return err;
   if (typeof err === 'string' && err.trim() !== '') return new Error(err);
   return new Error(String(err));
 }
 
-async function invoke<T>(fn: (app: WailsAppBinding) => Promise<T>): Promise<T> {
+function normaliseAppState(state: BindingAppState): AppState {
+  return {
+    ...state,
+    vaults: state.vaults ?? [],
+    colorMode: state.colorMode as ColorMode,
+    runtimeMode: 'desktop',
+  };
+}
+
+async function invoke<T>(fn: () => Promise<T>): Promise<T> {
   try {
-    return await fn(requireWails());
+    return await fn();
   } catch (err) {
     throw toError(err);
   }
 }
 
 export const backend = {
-  getState(): Promise<AppState> {
-    return invoke((app) => app.GetState());
+  async confirm(title: string, message: string, confirmLabel = 'Confirm'): Promise<boolean> {
+    if (!hasDesktopBridge() && typeof window !== 'undefined' && typeof window.confirm === 'function') {
+      return window.confirm(message);
+    }
+    const choice = await invoke(() =>
+      Dialogs.Question({
+        Title: title,
+        Message: message,
+        Buttons: [
+          { Label: confirmLabel },
+          { Label: 'Cancel', IsCancel: true },
+        ],
+      }),
+    );
+    return choice === confirmLabel;
+  },
+
+  async getState(): Promise<AppState> {
+    return normaliseAppState(await invoke(() => AppBinding.GetState()));
   },
 
   setColorMode(mode: ColorMode): Promise<void> {
-    return invoke((app) => app.SetColorMode(mode));
+    return invoke(() => AppBinding.SetColorMode(mode));
   },
 
   pickVaultFolder(title = 'Choose a folder for your vault'): Promise<string> {
-    return invoke((app) => app.PickVaultFolder(title));
+    return invoke(() => AppBinding.PickVaultFolder(title));
   },
 
   addVault(
@@ -89,59 +91,61 @@ export const backend = {
     createIfMissing: boolean,
     seedSample: boolean,
   ): Promise<VaultInfo> {
-    return invoke((app) => app.AddVault(rawPath, name, createIfMissing, seedSample));
+    return invoke(() => AppBinding.AddVault(rawPath, name, createIfMissing, seedSample));
   },
 
-  switchVault(vaultID: string): Promise<AppState> {
-    return invoke((app) => app.SwitchVault(vaultID));
+  async switchVault(vaultID: string): Promise<AppState> {
+    return normaliseAppState(await invoke(() => AppBinding.SwitchVault(vaultID)));
   },
 
-  renameVault(vaultID: string, newName: string): Promise<AppState> {
-    return invoke((app) => app.RenameVault(vaultID, newName));
+  async renameVault(vaultID: string, newName: string): Promise<AppState> {
+    return normaliseAppState(await invoke(() => AppBinding.RenameVault(vaultID, newName)));
   },
 
-  removeVault(vaultID: string): Promise<AppState> {
-    return invoke((app) => app.RemoveVault(vaultID));
+  async removeVault(vaultID: string): Promise<AppState> {
+    return normaliseAppState(await invoke(() => AppBinding.RemoveVault(vaultID)));
   },
 
   async listTree(vaultID: string): Promise<TreeEntry[]> {
-    return (await invoke((app) => app.ListTree(vaultID))) ?? [];
+    return ((await invoke(() => AppBinding.ListTree(vaultID))) ?? []) as TreeEntry[];
   },
 
   createFolder(vaultID: string, parentRel: string, folderName: string): Promise<string> {
-    return invoke((app) => app.CreateFolder(vaultID, parentRel, folderName));
+    return invoke(() => AppBinding.CreateFolder(vaultID, parentRel, folderName));
   },
 
-  createMap(
+  async createMap(
     vaultID: string,
     folderRel: string,
     title: string,
     initial: MindMap | null = null,
   ): Promise<OpenMapResponse> {
-    return invoke((app) => app.CreateMap(vaultID, folderRel, title, initial));
+    return (await invoke(() =>
+      AppBinding.CreateMap(vaultID, folderRel, title, initial),
+    )) as OpenMapResponse;
   },
 
-  readMap(vaultID: string, relPath: string): Promise<OpenMapResponse> {
-    return invoke((app) => app.ReadMap(vaultID, relPath));
+  async readMap(vaultID: string, relPath: string): Promise<OpenMapResponse> {
+    return (await invoke(() => AppBinding.ReadMap(vaultID, relPath))) as OpenMapResponse;
   },
 
-  saveMap(vaultID: string, relPath: string, doc: MindMap): Promise<MindMap> {
-    return invoke((app) => app.SaveMap(vaultID, relPath, doc));
+  async saveMap(vaultID: string, relPath: string, doc: MindMap): Promise<MindMap> {
+    return (await invoke(() => AppBinding.SaveMap(vaultID, relPath, doc))) as MindMap;
   },
 
   renameEntry(vaultID: string, relPath: string, newName: string): Promise<string> {
-    return invoke((app) => app.RenameEntry(vaultID, relPath, newName));
+    return invoke(() => AppBinding.RenameEntry(vaultID, relPath, newName));
   },
 
   moveEntry(vaultID: string, sourceRel: string, targetFolderRel: string): Promise<string> {
-    return invoke((app) => app.MoveEntry(vaultID, sourceRel, targetFolderRel));
+    return invoke(() => AppBinding.MoveEntry(vaultID, sourceRel, targetFolderRel));
   },
 
-  duplicateMap(vaultID: string, sourceRel: string): Promise<OpenMapResponse> {
-    return invoke((app) => app.DuplicateMap(vaultID, sourceRel));
+  async duplicateMap(vaultID: string, sourceRel: string): Promise<OpenMapResponse> {
+    return (await invoke(() => AppBinding.DuplicateMap(vaultID, sourceRel))) as OpenMapResponse;
   },
 
   deleteEntry(vaultID: string, relPath: string): Promise<void> {
-    return invoke((app) => app.DeleteEntry(vaultID, relPath));
+    return invoke(() => AppBinding.DeleteEntry(vaultID, relPath));
   },
 };

@@ -1,31 +1,36 @@
-.PHONY: help build-frontend dev-desktop build-desktop package-dmg test clean
+.PHONY: help build-frontend bindings dev-desktop build-desktop package-dmg test clean
 
 help:
 	@echo "YourMind — local-first desktop mind mapping with Obsidian-style vaults"
 	@echo ""
 	@echo "  make build-frontend Install frontend dependencies and build frontend/dist"
-	@echo "  make dev-desktop    Launch Wails v2 native desktop app in dev mode"
-	@echo "  make build-desktop  Build native desktop app with Wails v2"
+	@echo "  make bindings       Generate Wails v3 TypeScript bindings in frontend/bindings"
+	@echo "  make dev-desktop    Launch Wails v3 native desktop app in dev mode"
+	@echo "  make build-desktop  Build native desktop app with Wails v3"
 	@echo "  make package-dmg    Build universal macOS .app and package into a .dmg (macOS only)"
 	@echo "  make test           Run Go backend unit tests, frontend lint, and TypeScript typecheck"
-	@echo "  make clean          Remove build outputs (build/bin, frontend/dist)"
+	@echo "  make clean          Remove build outputs (bin, build/bin, frontend/dist)"
 
 build-frontend:
 	cd frontend && npm install && npm run build
 
+bindings:
+	wails3 generate bindings -f '-tags purego' -ts -i -clean=true
+
 dev-desktop:
-	wails dev
+	wails3 dev
 
-build-desktop: build-frontend
-	wails build
+build-desktop:
+	wails3 build
 
-package-dmg: build-frontend
-	wails build -clean -s -skipbindings -m -nosyncgomod -trimpath -platform darwin/universal
+package-dmg:
+	wails3 task darwin:package:universal
 	./scripts/package-dmg.sh
 
 test:
-	go test -v -race ./...
+	go test -v -race -tags purego ./...
+	go vet -tags purego ./...
 	cd frontend && npm run lint && npx tsc -b
 
 clean:
-	rm -rf build/bin frontend/dist
+	rm -rf bin build/bin frontend/dist
