@@ -46,6 +46,11 @@ export interface MapSettings {
     "lineStyle": string;
 
     /**
+     * ghost | spotlight | corridor | chips
+     */
+    "relationshipStyle"?: string;
+
+    /**
      * mint | ocean | sunset | forest | grape | mono | custom
      */
     "theme": string;
@@ -77,6 +82,7 @@ export interface MindMap {
     "updatedAt": string;
     "settings": MapSettings;
     "root": Node | null;
+    "relationships"?: NodeRelationship[] | null;
 }
 
 /**
@@ -168,6 +174,31 @@ export interface NodeLink {
     "id": string;
     "url": string;
     "title"?: string;
+}
+
+/**
+ * NodeRelationship represents a visual cross-link between two distinct nodes in the same map.
+ */
+export interface NodeRelationship {
+    "id": string;
+    "fromId": string;
+    "toId": string;
+    "label"?: string;
+
+    /**
+     * forward | backward | both | none
+     */
+    "direction"?: string;
+
+    /**
+     * optional hex colour override; empty blends endpoint colours
+     */
+    "color"?: string;
+
+    /**
+     * optional perpendicular curve offset in world pixels
+     */
+    "curveOffset"?: number;
 }
 
 /**

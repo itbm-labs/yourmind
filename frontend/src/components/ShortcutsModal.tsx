@@ -20,12 +20,13 @@ const GROUPS = [
     ],
   },
   {
-    title: 'Clipboard & linked nodes',
+    title: 'Clipboard & connections',
     items: [
       { label: 'Copy selected node & subtree', keys: ['Ctrl', 'C'] },
       { label: 'Cut selected node & subtree', keys: ['Ctrl', 'X'] },
       { label: 'Paste as independent child copy', keys: ['Ctrl', 'V'] },
       { label: 'Paste as linked copy (live symlink)', keys: ['Ctrl', 'Shift', 'V'] },
+      { label: 'Connect selected node to another node', keys: ['Ctrl', 'Shift', 'L'] },
       { label: 'Move between neighbours', keys: ['←', '↑', '↓', '→'] },
       { label: 'Collapse or expand branch', keys: ['Space'] },
       { label: 'Move node up / down among siblings', keys: ['Alt', '↑ / ↓'] },
@@ -89,7 +90,9 @@ export const ShortcutsModal: React.FC<ShortcutsModalProps> = ({ onClose }) => {
             ))}
           </div>
           <p className="section-hint" style={{ marginTop: 4 }}>
-            Tip: On macOS, use <kbd>⌘</kbd> in place of <kbd>Ctrl</kbd>. Right-click any node for quick actions, or start typing whilst a node is selected to rename it immediately.
+            Tip: On macOS, use <kbd>⌘</kbd> in place of <kbd>Ctrl</kbd>. Start typing whilst a node
+            or connection arrow is selected to label it immediately, or press <kbd>Del</kbd> to
+            remove it.
           </p>
         </div>
       </div>

@@ -1,6 +1,8 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
+  ArrowRight,
+  ArrowUpRight,
   ChevronDown,
   ChevronRight,
   ClipboardPaste,
@@ -13,6 +15,7 @@ import {
   FoldVertical,
   Link2,
   Maximize2,
+  Minus,
   Pencil,
   Plus,
   RotateCcw,
@@ -22,6 +25,7 @@ import {
   Unlink,
 } from 'lucide-react';
 import type { NodeLinkRole } from '../state/layoutEngine';
+import type { RelationshipDirection } from '../types/mindmap';
 
 export interface NodeContextMenuState {
   kind: 'node';
@@ -39,13 +43,30 @@ export interface NodeContextMenuState {
   linkCount: number;
 }
 
+export interface RelationshipContextMenuState {
+  kind: 'relationship';
+  x: number;
+  y: number;
+  relId: string;
+  fromId: string;
+  toId: string;
+  fromLabel: string;
+  toLabel: string;
+  hasLabel: boolean;
+  direction: RelationshipDirection;
+  hasCurveOffset: boolean;
+}
+
 export interface CanvasContextMenuState {
   kind: 'canvas';
   x: number;
   y: number;
 }
 
-export type ContextMenuState = NodeContextMenuState | CanvasContextMenuState;
+export type ContextMenuState =
+  | NodeContextMenuState
+  | RelationshipContextMenuState
+  | CanvasContextMenuState;
 
 interface MenuItemDef {
   id: string;
@@ -71,6 +92,7 @@ interface ContextMenuProps {
   onNewSibling: (instanceId: string) => void;
   onRename: (instanceId: string) => void;
   onOpenDetails: (instanceId: string) => void;
+  onConnectNode: (instanceId: string) => void;
   onCopy: (instanceId: string) => void;
   onCut: (instanceId: string) => void;
   onPaste: (targetInstanceId: string) => void;
@@ -81,6 +103,13 @@ interface ContextMenuProps {
   onJumpToLinkedPeer: (instanceId: string) => void;
   onUnlinkNode: (instanceId: string) => void;
   onDelete: (instanceId: string) => void;
+  // Relationship actions
+  onEditRelationshipLabel: (relId: string) => void;
+  onReverseRelationship: (relId: string) => void;
+  onSetRelationshipDirection: (relId: string, dir: RelationshipDirection) => void;
+  onResetRelationshipCurve: (relId: string) => void;
+  onJumpToNode: (nodeId: string) => void;
+  onDeleteRelationship: (relId: string) => void;
   // Canvas-level actions
   onFitToScreen: () => void;
   onResetZoom: () => void;
@@ -105,6 +134,7 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
   onNewSibling,
   onRename,
   onOpenDetails,
+  onConnectNode,
   onCopy,
   onCut,
   onPaste,
@@ -115,6 +145,12 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
   onJumpToLinkedPeer,
   onUnlinkNode,
   onDelete,
+  onEditRelationshipLabel,
+  onReverseRelationship,
+  onSetRelationshipDirection,
+  onResetRelationshipCurve,
+  onJumpToNode,
+  onDeleteRelationship,
   onFitToScreen,
   onResetZoom,
   onExpandAll,
@@ -162,6 +198,13 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
             shortcut: `${mod}${enterKey}`,
             icon: <FileText size={14} />,
             run: () => onOpenDetails(menu.instanceId),
+          },
+          {
+            id: 'connect-node',
+            label: 'Connect to node…',
+            shortcut: `${mod}${shift}L`,
+            icon: <ArrowUpRight size={14} />,
+            run: () => onConnectNode(menu.instanceId),
           },
           { sep: true, id: 'sep-clip' },
           {
@@ -253,43 +296,113 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
             run: () => onDelete(menu.instanceId),
           },
         ]
-      : [
-          {
-            id: 'fit-screen',
-            label: 'Fit map to screen',
-            shortcut: `${mod}0`,
-            icon: <Maximize2 size={14} />,
-            run: onFitToScreen,
-          },
-          {
-            id: 'reset-zoom',
-            label: 'Reset zoom (100%)',
-            shortcut: `${mod}1`,
-            icon: <RotateCcw size={14} />,
-            run: onResetZoom,
-          },
-          { sep: true, id: 'sep-all' },
-          {
-            id: 'expand-all',
-            label: 'Expand all branches',
-            icon: <UnfoldVertical size={14} />,
-            run: onExpandAll,
-          },
-          {
-            id: 'collapse-all',
-            label: 'Collapse all branches',
-            icon: <FoldVertical size={14} />,
-            run: onCollapseAll,
-          },
-          { sep: true, id: 'sep-cmd' },
-          {
-            id: 'open-palette',
-            label: 'Command palette…',
-            shortcut: `${mod}K`,
-            icon: <Command size={14} />,
-            run: onOpenPalette,
-          },
-        ];
+      : menu.kind === 'relationship'
+        ? [
+            {
+              id: 'rel-edit-label',
+              label: menu.hasLabel ? 'Edit label' : 'Add label',
+              shortcut: 'F2',
+              icon: <Pencil size={14} />,
+              run: () => onEditRelationshipLabel(menu.relId),
+            },
+            {
+              id: 'rel-reverse',
+              label: 'Reverse direction',
+              icon: <ArrowLeftRight size={14} />,
+              run: () => onReverseRelationship(menu.relId),
+            },
+            { sep: true, id: 'sep-rel-dir' },
+            {
+              id: 'rel-dir-forward',
+              label: 'Single arrow (→)',
+              icon: <ArrowRight size={14} />,
+              disabled: menu.direction === 'forward',
+              run: () => onSetRelationshipDirection(menu.relId, 'forward'),
+            },
+            {
+              id: 'rel-dir-both',
+              label: 'Bidirectional (↔)',
+              icon: <ArrowLeftRight size={14} />,
+              disabled: menu.direction === 'both',
+              run: () => onSetRelationshipDirection(menu.relId, 'both'),
+            },
+            {
+              id: 'rel-dir-none',
+              label: 'No arrowhead (—)',
+              icon: <Minus size={14} />,
+              disabled: menu.direction === 'none',
+              run: () => onSetRelationshipDirection(menu.relId, 'none'),
+            },
+            ...(menu.hasCurveOffset
+              ? [
+                  {
+                    id: 'rel-reset-curve',
+                    label: 'Reset curve',
+                    icon: <RotateCcw size={14} />,
+                    run: () => onResetRelationshipCurve(menu.relId),
+                  },
+                ]
+              : []),
+            { sep: true, id: 'sep-rel-jump' },
+            {
+              id: 'rel-jump-from',
+              label: `Jump to “${menu.fromLabel}”`,
+              icon: <ArrowUpRight size={14} />,
+              run: () => onJumpToNode(menu.fromId),
+            },
+            {
+              id: 'rel-jump-to',
+              label: `Jump to “${menu.toLabel}”`,
+              icon: <ArrowUpRight size={14} />,
+              run: () => onJumpToNode(menu.toId),
+            },
+            { sep: true, id: 'sep-rel-danger' },
+            {
+              id: 'rel-delete',
+              label: 'Delete connection',
+              shortcut: delKey,
+              icon: <Trash2 size={14} />,
+              danger: true,
+              run: () => onDeleteRelationship(menu.relId),
+            },
+          ]
+        : [
+            {
+              id: 'fit-screen',
+              label: 'Fit map to screen',
+              shortcut: `${mod}0`,
+              icon: <Maximize2 size={14} />,
+              run: onFitToScreen,
+            },
+            {
+              id: 'reset-zoom',
+              label: 'Reset zoom (100%)',
+              shortcut: `${mod}1`,
+              icon: <RotateCcw size={14} />,
+              run: onResetZoom,
+            },
+            { sep: true, id: 'sep-all' },
+            {
+              id: 'expand-all',
+              label: 'Expand all branches',
+              icon: <UnfoldVertical size={14} />,
+              run: onExpandAll,
+            },
+            {
+              id: 'collapse-all',
+              label: 'Collapse all branches',
+              icon: <FoldVertical size={14} />,
+              run: onCollapseAll,
+            },
+            { sep: true, id: 'sep-cmd' },
+            {
+              id: 'open-palette',
+              label: 'Command palette…',
+              shortcut: `${mod}K`,
+              icon: <Command size={14} />,
+              run: onOpenPalette,
+            },
+          ];
 
   const actionableItems = rows.filter((r): r is MenuItemDef => !('sep' in r) && !r.disabled);
 
@@ -379,6 +492,15 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
               : menu.linkRole === 'source'
                 ? `Linked source · ${menu.linkCount} synced`
                 : 'Synced inside linked branch'}
+          </span>
+        </div>
+      )}
+
+      {menu.kind === 'relationship' && (
+        <div className="context-menu-header">
+          <ArrowUpRight size={12} />
+          <span>
+            {menu.fromLabel} → {menu.toLabel}
           </span>
         </div>
       )}

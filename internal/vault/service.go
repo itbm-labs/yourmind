@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"mime"
 	"net/http"
 	"net/url"
@@ -28,22 +29,25 @@ import (
 )
 
 const (
-	maxMapFileBytes       = 10 << 20 // 10 MiB
-	maxScanDepth          = 64
-	maxScanEntries        = 20000
-	maxTreeDepth          = 256
-	maxNodeCount          = 25000
-	maxDedupAttempts      = 10000
-	maxSegmentBytes       = 180
-	maxCustomPalette      = 64
-	maxNodeNoteBytes      = 200 << 10 // 200 KiB per node Markdown note
-	maxNodeLinks          = 100
-	maxNodeAttachments    = 100
-	maxLinkURLBytes       = 4096
-	maxLinkTitleBytes     = 240
-	maxAttachmentBytes    = 50 << 20 // 50 MiB from local file chooser
-	maxAttachmentRPCBytes = 25 << 20 // 25 MiB via drag/drop or clipboard paste
-	maxPreviewImageBytes  = 10 << 20 // 10 MiB inline thumbnail/lightbox preview
+	maxMapFileBytes            = 10 << 20 // 10 MiB
+	maxScanDepth               = 64
+	maxScanEntries             = 20000
+	maxTreeDepth               = 256
+	maxNodeCount               = 25000
+	maxDedupAttempts           = 10000
+	maxSegmentBytes            = 180
+	maxCustomPalette           = 64
+	maxNodeNoteBytes           = 200 << 10 // 200 KiB per node Markdown note
+	maxNodeLinks               = 100
+	maxNodeAttachments         = 100
+	maxLinkURLBytes            = 4096
+	maxLinkTitleBytes          = 240
+	maxRelationships           = 2000
+	maxRelationshipLabelBytes  = 160
+	maxRelationshipCurveOffset = 600
+	maxAttachmentBytes         = 50 << 20 // 50 MiB from local file chooser
+	maxAttachmentRPCBytes      = 25 << 20 // 25 MiB via drag/drop or clipboard paste
+	maxPreviewImageBytes       = 10 << 20 // 10 MiB inline thumbnail/lightbox preview
 )
 
 var hexColorRe = regexp.MustCompile(`^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$`)
@@ -1861,7 +1865,101 @@ func normaliseMindMap(doc model.MindMap, fallbackTitle string, rejectNilRoot boo
 	}
 	sanitiseNodeLinks(cleanRoot)
 	doc.Root = cleanRoot
+	doc.Relationships = sanitiseRelationships(doc.Relationships, cleanRoot)
 	return doc, nil
+}
+
+// sanitiseRelationships validates cross-node relationships against the sanitised node tree:
+//   - strips relationships referencing missing nodes or self-loops
+//   - assigns unique IDs, trims/caps labels, validates direction and hex colour, clamps curveOffset
+func sanitiseRelationships(raw []model.NodeRelationship, root *model.Node) []model.NodeRelationship {
+	if len(raw) == 0 || root == nil {
+		return nil
+	}
+	validIDs := make(map[string]struct{})
+	var collect func(n *model.Node)
+	collect = func(n *model.Node) {
+		if n == nil {
+			return
+		}
+		validIDs[n.ID] = struct{}{}
+		for _, child := range n.Children {
+			collect(child)
+		}
+	}
+	collect(root)
+
+	out := make([]model.NodeRelationship, 0, min(len(raw), maxRelationships))
+	seen := make(map[string]struct{}, len(raw))
+	for _, rel := range raw {
+		if len(out) >= maxRelationships {
+			break
+		}
+		fromID := strings.TrimSpace(rel.FromID)
+		toID := strings.TrimSpace(rel.ToID)
+		if fromID == "" || toID == "" || fromID == toID {
+			continue
+		}
+		if _, ok := validIDs[fromID]; !ok {
+			continue
+		}
+		if _, ok := validIDs[toID]; !ok {
+			continue
+		}
+
+		id := strings.TrimSpace(stripControlChars(rel.ID))
+		if id == "" {
+			id = "rel_" + shortID()
+		}
+		for _, dup := seen[id]; dup; _, dup = seen[id] {
+			id = "rel_" + shortID()
+		}
+		seen[id] = struct{}{}
+
+		label := strings.TrimSpace(stripControlChars(rel.Label))
+		if len(label) > maxRelationshipLabelBytes {
+			label = truncateUTF8Bytes(label, maxRelationshipLabelBytes)
+		}
+
+		direction := rel.Direction
+		switch direction {
+		case "", "forward", "backward", "both", "none":
+		default:
+			direction = "forward"
+		}
+		if direction == "" {
+			direction = "forward"
+		}
+
+		color := strings.TrimSpace(rel.Color)
+		if color != "" && !hexColorRe.MatchString(color) {
+			color = ""
+		}
+
+		curveOffset := rel.CurveOffset
+		if math.IsNaN(curveOffset) || math.IsInf(curveOffset, 0) {
+			curveOffset = 0
+		} else if curveOffset > maxRelationshipCurveOffset {
+			curveOffset = maxRelationshipCurveOffset
+		} else if curveOffset < -maxRelationshipCurveOffset {
+			curveOffset = -maxRelationshipCurveOffset
+		}
+		curveOffset = math.Round(curveOffset*10) / 10
+
+		out = append(out, model.NodeRelationship{
+			ID:          id,
+			FromID:      fromID,
+			ToID:        toID,
+			Label:       label,
+			Direction:   direction,
+			Color:       color,
+			CurveOffset: curveOffset,
+		})
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // sanitiseNodeLinks validates all LinkTo symlink references in root:
@@ -1990,6 +2088,11 @@ func normaliseSettings(s *model.MapSettings) {
 	case "curved", "elbow", "straight":
 	default:
 		s.LineStyle = defaults.LineStyle
+	}
+	switch s.RelationshipStyle {
+	case "ghost", "spotlight", "corridor", "chips":
+	default:
+		s.RelationshipStyle = defaults.RelationshipStyle
 	}
 	switch s.Theme {
 	case "mint", "ocean", "sunset", "forest", "grape", "mono", "custom":

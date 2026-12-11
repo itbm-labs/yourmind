@@ -13,23 +13,36 @@ const AttachmentsDirRel = ".yourmind/attachments"
 
 // MindMap is the top-level document stored as a plain JSON file inside a vault folder.
 type MindMap struct {
-	Version   int         `json:"version"`
-	ID        string      `json:"id"`
-	Title     string      `json:"title"`
-	CreatedAt string      `json:"createdAt"`
-	UpdatedAt string      `json:"updatedAt"`
-	Settings  MapSettings `json:"settings"`
-	Root      *Node       `json:"root"`
+	Version       int                `json:"version"`
+	ID            string             `json:"id"`
+	Title         string             `json:"title"`
+	CreatedAt     string             `json:"createdAt"`
+	UpdatedAt     string             `json:"updatedAt"`
+	Settings      MapSettings        `json:"settings"`
+	Root          *Node              `json:"root"`
+	Relationships []NodeRelationship `json:"relationships,omitempty"`
 }
 
-// MapSettings configures visual layout, lines, theme, typography, and canvas surface per map.
+// MapSettings configures visual layout, lines, connections, theme, typography, and canvas surface per map.
 type MapSettings struct {
-	Layout        string   `json:"layout"`                  // mindmap | right-tree | left-tree | org-down | org-up | radial
-	LineStyle     string   `json:"lineStyle"`               // curved | elbow | straight
-	Theme         string   `json:"theme"`                   // mint | ocean | sunset | forest | grape | mono | custom
-	CustomPalette []string `json:"customPalette,omitempty"` // 8 hex colours when customised
-	Font          string   `json:"font"`                    // inter | serif | mono
-	Background    string   `json:"background"`              // dots | grid | plain
+	Layout            string   `json:"layout"`                      // mindmap | right-tree | left-tree | org-down | org-up | radial
+	LineStyle         string   `json:"lineStyle"`                   // curved | elbow | straight
+	RelationshipStyle string   `json:"relationshipStyle,omitempty"` // ghost | spotlight | corridor | chips
+	Theme             string   `json:"theme"`                       // mint | ocean | sunset | forest | grape | mono | custom
+	CustomPalette     []string `json:"customPalette,omitempty"`     // 8 hex colours when customised
+	Font              string   `json:"font"`                        // inter | serif | mono
+	Background        string   `json:"background"`                  // dots | grid | plain
+}
+
+// NodeRelationship represents a visual cross-link between two distinct nodes in the same map.
+type NodeRelationship struct {
+	ID          string  `json:"id"`
+	FromID      string  `json:"fromId"`
+	ToID        string  `json:"toId"`
+	Label       string  `json:"label,omitempty"`
+	Direction   string  `json:"direction,omitempty"`   // forward | backward | both | none
+	Color       string  `json:"color,omitempty"`       // optional hex colour override; empty blends endpoint colours
+	CurveOffset float64 `json:"curveOffset,omitempty"` // optional perpendicular curve offset in world pixels
 }
 
 // NodeLink represents an external URL (http, https, or mailto) attached to a mind map node.
@@ -152,11 +165,12 @@ type OpenMapResponse struct {
 // DefaultMapSettings returns sensible defaults for a newly created map.
 func DefaultMapSettings() MapSettings {
 	return MapSettings{
-		Layout:     "mindmap",
-		LineStyle:  "curved",
-		Theme:      "mint",
-		Font:       "inter",
-		Background: "dots",
+		Layout:            "mindmap",
+		LineStyle:         "curved",
+		RelationshipStyle: "ghost",
+		Theme:             "mint",
+		Font:              "inter",
+		Background:        "dots",
 	}
 }
 

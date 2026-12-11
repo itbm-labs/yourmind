@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowUpRight,
   ChevronDown,
   ChevronUp,
   FileText,
@@ -12,6 +13,13 @@ import {
 } from 'lucide-react';
 import type { MindMap, MindNode, NodeDetailSection } from '../types/mindmap';
 import type { LayoutResult, PositionedNode } from '../state/layoutEngine';
+import {
+  buildPreviewConnectionPath,
+  computeRoutedRelationships,
+  resolveRelationshipStyle,
+  type Point2D,
+  type RoutedRelationship,
+} from '../state/relationshipLayout';
 import { getContrastTextColor, getFontCssStack } from '../state/themes';
 import { getPathToNode, isDescendant } from '../state/treeOps';
 
@@ -28,19 +36,32 @@ interface CanvasProps {
   camera: CameraState;
   onCameraChange: (next: CameraState | ((prev: CameraState) => CameraState)) => void;
   selectedId: string;
+  selectedRelationshipId: string | null;
   editingId: string | null;
   editingDraft: string;
   editingSelectAll?: boolean;
   isNewEditingNode: boolean;
+  editingRelationshipId: string | null;
+  editingRelationshipDraft: string;
+  editingRelationshipSelectAll?: boolean;
+  connectingFromId: string | null;
   focusNodeId: string | null;
   findOpen: boolean;
   findQuery: string;
   findMatches: string[];
   findIndex: number;
   onSelectNode: (id: string) => void;
+  onSelectRelationship: (id: string | null) => void;
   onStartEdit: (id: string, initialText?: string) => void;
   onEditingDraftChange: (text: string) => void;
   onCommitEdit: (action: 'stay' | 'tab-child' | 'enter-sibling' | 'cancel') => void;
+  onStartEditRelationship: (id: string, initialText?: string) => void;
+  onEditingRelationshipDraftChange: (text: string) => void;
+  onCommitEditRelationship: (action: 'stay' | 'cancel') => void;
+  onStartConnect: (fromId: string) => void;
+  onCreateRelationship: (fromId: string, toId: string) => void;
+  onCancelConnect: () => void;
+  onUpdateRelationshipCurve: (id: string, curveOffset: number) => void;
   onToggleCollapse: (id: string) => void;
   onReparentNode: (dragId: string, targetParentId: string) => void;
   onFocusNode: (id: string | null) => void;
@@ -48,8 +69,10 @@ interface CanvasProps {
   onFindStep: (delta: 1 | -1) => void;
   onCloseFind: () => void;
   onNodeContextMenu: (e: React.MouseEvent, node: PositionedNode) => void;
+  onRelationshipContextMenu: (e: React.MouseEvent, relId: string) => void;
   onCanvasContextMenu: (e: React.MouseEvent) => void;
   onJumpToLinkedPeer: (instanceId: string) => void;
+  onJumpToNode: (nodeId: string) => void;
   onOpenNodeDetails: (instanceId: string, section?: NodeDetailSection) => void;
   viewportRef: React.RefObject<HTMLDivElement | null>;
 }
@@ -65,6 +88,26 @@ interface DragState {
   curY: number;
   active: boolean;
   dropTargetId: string | null;
+}
+
+interface ConnectDragState {
+  fromNodeId: string;
+  fromRealNodeId: string;
+  startClientX: number;
+  startClientY: number;
+  cursorWorld: Point2D;
+  active: boolean;
+  targetNodeId: string | null;
+}
+
+interface CurveDragState {
+  relId: string;
+  startClientX: number;
+  startClientY: number;
+  initialOffset: number;
+  normal: Point2D;
+  active: boolean;
+  liveOffset: number;
 }
 
 function getCollapseBadgePosition(
@@ -95,21 +138,35 @@ function getCollapseBadgePosition(
 export const Canvas: React.FC<CanvasProps> = ({
   map,
   layoutResult,
+  isDark,
   camera,
   onCameraChange,
   selectedId,
+  selectedRelationshipId,
   editingId,
   editingDraft,
   editingSelectAll = false,
+  editingRelationshipId,
+  editingRelationshipDraft,
+  editingRelationshipSelectAll = false,
+  connectingFromId,
   focusNodeId,
   findOpen,
   findQuery,
   findMatches,
   findIndex,
   onSelectNode,
+  onSelectRelationship,
   onStartEdit,
   onEditingDraftChange,
   onCommitEdit,
+  onStartEditRelationship,
+  onEditingRelationshipDraftChange,
+  onCommitEditRelationship,
+  onStartConnect,
+  onCreateRelationship,
+  onCancelConnect,
+  onUpdateRelationshipCurve,
   onToggleCollapse,
   onReparentNode,
   onFocusNode,
@@ -117,39 +174,91 @@ export const Canvas: React.FC<CanvasProps> = ({
   onFindStep,
   onCloseFind,
   onNodeContextMenu,
+  onRelationshipContextMenu,
   onCanvasContextMenu,
   onJumpToLinkedPeer,
+  onJumpToNode,
   onOpenNodeDetails,
   viewportRef,
 }) => {
   const [isPanning, setIsPanning] = useState(false);
   const [hoveredLinkGroupId, setHoveredLinkGroupId] = useState<string | null>(null);
+  const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
+  const [hoveredRelId, setHoveredRelId] = useState<string | null>(null);
+  const [hoveredChipRelId, setHoveredChipRelId] = useState<string | null>(null);
+  const [connectPreview, setConnectPreview] = useState<{
+    fromId: string;
+    world: Point2D;
+    hoverTargetId: string | null;
+  } | null>(null);
+
   const isPanningRef = useRef(false);
   const panStartRef = useRef<{ mx: number; my: number; cx: number; cy: number } | null>(null);
+  const chipHoverTimerRef = useRef<number | null>(null);
+  const nodeHoverTimerRef = useRef<number | null>(null);
 
   // Drag-to-reparent state (mirrored in ref so global mouse listeners stay stable)
   const [dragState, setDragState] = useState<DragState | null>(null);
   const dragStateRef = useRef<DragState | null>(null);
   const isDragging = dragState !== null;
 
+  // Drag-from-handle-to-connect state
+  const [connectDrag, setConnectDrag] = useState<ConnectDragState | null>(null);
+  const connectDragRef = useRef<ConnectDragState | null>(null);
+  const isConnectDragging = connectDrag !== null;
+
+  // Drag-midpoint-to-bend-curve state
+  const [curveDrag, setCurveDrag] = useState<CurveDragState | null>(null);
+  const curveDragRef = useRef<CurveDragState | null>(null);
+  const isCurveDragging = curveDrag !== null;
+
   // Refs for latest camera, layout, callbacks inside stable event listeners
   const cameraRef = useRef(camera);
   const layoutResultRef = useRef(layoutResult);
   const onReparentNodeRef = useRef(onReparentNode);
+  const onCreateRelationshipRef = useRef(onCreateRelationship);
+  const onStartConnectRef = useRef(onStartConnect);
+  const onUpdateRelationshipCurveRef = useRef(onUpdateRelationshipCurve);
+  const onStartEditRelationshipRef = useRef(onStartEditRelationship);
 
   const editorRef = useRef<HTMLTextAreaElement | null>(null);
+  const relEditorRef = useRef<HTMLInputElement | null>(null);
   const findInputRef = useRef<HTMLInputElement | null>(null);
   const shiftHeldRef = useRef(false);
   const isComposingRef = useRef(false);
   const editCommittedRef = useRef(false);
+  const relEditCommittedRef = useRef(false);
   const editingSelectAllRef = useRef(editingSelectAll);
+  const editingRelSelectAllRef = useRef(editingRelationshipSelectAll);
 
   useLayoutEffect(() => {
     cameraRef.current = camera;
     layoutResultRef.current = layoutResult;
     onReparentNodeRef.current = onReparentNode;
+    onCreateRelationshipRef.current = onCreateRelationship;
+    onStartConnectRef.current = onStartConnect;
+    onUpdateRelationshipCurveRef.current = onUpdateRelationshipCurve;
+    onStartEditRelationshipRef.current = onStartEditRelationship;
     editingSelectAllRef.current = editingSelectAll;
-  }, [camera, layoutResult, onReparentNode, editingSelectAll]);
+    editingRelSelectAllRef.current = editingRelationshipSelectAll;
+  }, [
+    camera,
+    layoutResult,
+    onReparentNode,
+    onCreateRelationship,
+    onStartConnect,
+    onUpdateRelationshipCurve,
+    onStartEditRelationship,
+    editingSelectAll,
+    editingRelationshipSelectAll,
+  ]);
+
+  useEffect(() => {
+    return () => {
+      if (chipHoverTimerRef.current) window.clearTimeout(chipHoverTimerRef.current);
+      if (nodeHoverTimerRef.current) window.clearTimeout(nodeHoverTimerRef.current);
+    };
+  }, []);
 
   // Focus & select text on F2/double-click, or place cursor at end when typing a fresh character
   useEffect(() => {
@@ -168,21 +277,100 @@ export const Canvas: React.FC<CanvasProps> = ({
   }, [editingId]);
 
   useEffect(() => {
+    if (editingRelationshipId && relEditorRef.current) {
+      relEditCommittedRef.current = false;
+      isComposingRef.current = false;
+      const el = relEditorRef.current;
+      el.focus();
+      if (editingRelSelectAllRef.current) {
+        el.select();
+      } else {
+        const len = el.value.length;
+        el.setSelectionRange(len, len);
+      }
+    }
+  }, [editingRelationshipId]);
+
+  useEffect(() => {
     if (findOpen && findInputRef.current) {
       findInputRef.current.focus();
       findInputRef.current.select();
     }
   }, [findOpen]);
 
+  const screenToWorld = useCallback(
+    (clientX: number, clientY: number): Point2D | null => {
+      const vp = viewportRef.current;
+      if (!vp) return null;
+      const rect = vp.getBoundingClientRect();
+      const cam = cameraRef.current;
+      return {
+        x: (clientX - rect.left - cam.x) / cam.zoom,
+        y: (clientY - rect.top - cam.y) / cam.zoom,
+      };
+    },
+    [viewportRef],
+  );
+
+  // Track mouse movement during click-to-connect mode so a live preview arrow follows the cursor
+  useEffect(() => {
+    if (!connectingFromId) return;
+    const handleMove = (e: MouseEvent) => {
+      const world = screenToWorld(e.clientX, e.clientY);
+      if (!world) return;
+      const layout = layoutResultRef.current;
+      const sourceNode = layout.nodeMap.get(connectingFromId);
+      let hitId: string | null = null;
+      for (const candidate of layout.nodes) {
+        if (candidate.id === connectingFromId) continue;
+        if (sourceNode && candidate.realNodeId === sourceNode.realNodeId) continue;
+        if (
+          world.x >= candidate.x - 8 &&
+          world.x <= candidate.x + candidate.w + 8 &&
+          world.y >= candidate.y - 8 &&
+          world.y <= candidate.y + candidate.h + 8
+        ) {
+          hitId = candidate.id;
+          break;
+        }
+      }
+      setConnectPreview({ fromId: connectingFromId, world, hoverTargetId: hitId });
+    };
+    window.addEventListener('mousemove', handleMove);
+    return () => {
+      window.removeEventListener('mousemove', handleMove);
+      setConnectPreview(null);
+    };
+  }, [connectingFromId, screenToWorld]);
+
   // Background pan handler
   const handleViewportMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
     if (e.button !== 0 && e.button !== 1) return;
-    if ((e.target as HTMLElement).closest('.mind-node, .focus-pill, .find-pill')) return;
+    if (
+      (e.target as HTMLElement).closest(
+        '.mind-node, .focus-pill, .find-pill, .connect-pill, .rel-hit-target, .rel-label-pill, .rel-label-input-wrap, .rel-curve-handle, .portal-chip, .node-connect-handle',
+      )
+    ) {
+      return;
+    }
+
+    if (connectingFromId) {
+      onCancelConnect();
+      return;
+    }
 
     if (editingId) {
       editCommittedRef.current = true;
       onCommitEdit('stay');
     }
+    if (editingRelationshipId) {
+      relEditCommittedRef.current = true;
+      onCommitEditRelationship('stay');
+    }
+    if (selectedRelationshipId) {
+      onSelectRelationship(null);
+    }
+
     isPanningRef.current = true;
     setIsPanning(true);
     panStartRef.current = {
@@ -232,9 +420,9 @@ export const Canvas: React.FC<CanvasProps> = ({
     return () => vp.removeEventListener('wheel', handleWheel);
   }, [handleWheel, viewportRef]);
 
-  // Global mousemove/mouseup/blur for panning and node drag-reparenting (listeners attach once per drag/pan)
+  // Global mousemove/mouseup/blur for panning, node drag-reparenting, connect-handle dragging, and curve bending
   useEffect(() => {
-    if (!isPanning && !isDragging) return;
+    if (!isPanning && !isDragging && !isConnectDragging && !isCurveDragging) return;
 
     const handleMove = (e: MouseEvent) => {
       const panStart = panStartRef.current;
@@ -246,6 +434,68 @@ export const Canvas: React.FC<CanvasProps> = ({
           x: nextX,
           y: nextY,
         }));
+        return;
+      }
+
+      const curConnect = connectDragRef.current;
+      if (curConnect && viewportRef.current) {
+        const dist = Math.hypot(
+          e.clientX - curConnect.startClientX,
+          e.clientY - curConnect.startClientY,
+        );
+        const active = curConnect.active || dist > 6;
+        const rect = viewportRef.current.getBoundingClientRect();
+        const cam = cameraRef.current;
+        const wx = (e.clientX - rect.left - cam.x) / cam.zoom;
+        const wy = (e.clientY - rect.top - cam.y) / cam.zoom;
+        let targetNodeId: string | null = null;
+        if (active) {
+          const layout = layoutResultRef.current;
+          for (const candidate of layout.nodes) {
+            if (candidate.id === curConnect.fromNodeId) continue;
+            if (candidate.realNodeId === curConnect.fromRealNodeId) continue;
+            if (
+              wx >= candidate.x - 10 &&
+              wx <= candidate.x + candidate.w + 10 &&
+              wy >= candidate.y - 10 &&
+              wy <= candidate.y + candidate.h + 10
+            ) {
+              targetNodeId = candidate.id;
+              break;
+            }
+          }
+        }
+        const nextConnect: ConnectDragState = {
+          ...curConnect,
+          active,
+          cursorWorld: { x: wx, y: wy },
+          targetNodeId,
+        };
+        connectDragRef.current = nextConnect;
+        setConnectDrag(nextConnect);
+        return;
+      }
+
+      const curCurve = curveDragRef.current;
+      if (curCurve) {
+        const dx = e.clientX - curCurve.startClientX;
+        const dy = e.clientY - curCurve.startClientY;
+        const dist = Math.hypot(dx, dy);
+        const active = curCurve.active || dist > 5;
+        const cam = cameraRef.current;
+        const worldDx = dx / cam.zoom;
+        const worldDy = dy / cam.zoom;
+        const projected = worldDx * curCurve.normal.x + worldDy * curCurve.normal.y;
+        const clamped = Math.round(
+          Math.max(-600, Math.min(600, curCurve.initialOffset + projected)) * 10,
+        ) / 10;
+        const nextCurve: CurveDragState = {
+          ...curCurve,
+          active,
+          liveOffset: active ? clamped : curCurve.initialOffset,
+        };
+        curveDragRef.current = nextCurve;
+        setCurveDrag(nextCurve);
         return;
       }
 
@@ -305,6 +555,33 @@ export const Canvas: React.FC<CanvasProps> = ({
         panStartRef.current = null;
         setIsPanning(false);
       }
+
+      const curConnect = connectDragRef.current;
+      if (curConnect) {
+        connectDragRef.current = null;
+        setConnectDrag(null);
+        if (curConnect.active) {
+          if (curConnect.targetNodeId) {
+            onCreateRelationshipRef.current(curConnect.fromNodeId, curConnect.targetNodeId);
+          }
+        } else {
+          // Plain click on the connect port enters click-to-connect mode
+          onStartConnectRef.current(curConnect.fromNodeId);
+        }
+      }
+
+      const curCurve = curveDragRef.current;
+      if (curCurve) {
+        curveDragRef.current = null;
+        setCurveDrag(null);
+        if (curCurve.active) {
+          onUpdateRelationshipCurveRef.current(curCurve.relId, curCurve.liveOffset);
+        } else {
+          // Clicking an already-selected relationship's label pill starts editing its label
+          onStartEditRelationshipRef.current(curCurve.relId);
+        }
+      }
+
       const currentDrag = dragStateRef.current;
       if (currentDrag) {
         dragStateRef.current = null;
@@ -321,6 +598,14 @@ export const Canvas: React.FC<CanvasProps> = ({
         panStartRef.current = null;
         setIsPanning(false);
       }
+      if (connectDragRef.current) {
+        connectDragRef.current = null;
+        setConnectDrag(null);
+      }
+      if (curveDragRef.current) {
+        curveDragRef.current = null;
+        setCurveDrag(null);
+      }
       if (dragStateRef.current) {
         dragStateRef.current = null;
         setDragState(null);
@@ -335,12 +620,95 @@ export const Canvas: React.FC<CanvasProps> = ({
       window.removeEventListener('mouseup', handleUp);
       window.removeEventListener('blur', handleWindowBlur);
     };
-  }, [isPanning, isDragging, onCameraChange, viewportRef]);
+  }, [isPanning, isDragging, isConnectDragging, isCurveDragging, onCameraChange, viewportRef]);
 
   const matchSet = useMemo(() => new Set(findMatches), [findMatches]);
 
   const selectedLinkGroupId = layoutResult.nodeMap.get(selectedId)?.linkGroupId ?? null;
   const activeLinkGroupId = hoveredLinkGroupId ?? selectedLinkGroupId;
+
+  const relationshipStyle = resolveRelationshipStyle(map.settings);
+
+  // Merge live curve-drag offset into the relationship list during dragging so bending is 60fps smooth
+  const effectiveRelationships = useMemo(() => {
+    const base = map.relationships;
+    if (!base || base.length === 0) return base;
+    if (!curveDrag?.active) return base;
+    return base.map((r) =>
+      r.id === curveDrag.relId ? { ...r, curveOffset: curveDrag.liveOffset } : r,
+    );
+  }, [map.relationships, curveDrag]);
+
+  const relationshipLayout = useMemo(
+    () =>
+      computeRoutedRelationships(
+        effectiveRelationships,
+        layoutResult,
+        map.root,
+        map.settings.layout,
+        relationshipStyle,
+      ),
+    [effectiveRelationships, layoutResult, map.root, map.settings.layout, relationshipStyle],
+  );
+
+  // Determine which cross-links are illuminated (active) vs faint (idle)
+  const focusNodeForLinks = selectedRelationshipId ? null : (hoveredNodeId ?? selectedId);
+
+  const isRelActive = useCallback(
+    (item: RoutedRelationship): boolean => {
+      const id = item.rel.id;
+      if (
+        id === selectedRelationshipId ||
+        id === editingRelationshipId ||
+        id === hoveredRelId ||
+        id === hoveredChipRelId
+      ) {
+        return true;
+      }
+      if (relationshipStyle === 'chips') {
+        return false;
+      }
+      if (!focusNodeForLinks) return false;
+      return item.fromNode.id === focusNodeForLinks || item.toNode.id === focusNodeForLinks;
+    },
+    [
+      selectedRelationshipId,
+      editingRelationshipId,
+      hoveredRelId,
+      hoveredChipRelId,
+      relationshipStyle,
+      focusNodeForLinks,
+    ],
+  );
+
+  // Partner node IDs to gently halo when a relationship is focused/selected/hovered
+  const activeRelPeerNodeIds = useMemo(() => {
+    const peers = new Set<string>();
+    for (const item of relationshipLayout.items) {
+      if (!isRelActive(item)) continue;
+      if (
+        item.rel.id === selectedRelationshipId ||
+        item.rel.id === editingRelationshipId ||
+        item.rel.id === hoveredRelId ||
+        item.rel.id === hoveredChipRelId
+      ) {
+        peers.add(item.fromNode.id);
+        peers.add(item.toNode.id);
+      } else if (focusNodeForLinks) {
+        if (item.fromNode.id === focusNodeForLinks) peers.add(item.toNode.id);
+        if (item.toNode.id === focusNodeForLinks) peers.add(item.fromNode.id);
+      }
+    }
+    return peers;
+  }, [
+    relationshipLayout.items,
+    isRelActive,
+    selectedRelationshipId,
+    editingRelationshipId,
+    hoveredRelId,
+    hoveredChipRelId,
+    focusNodeForLinks,
+  ]);
 
   const focusTrail = useMemo<MindNode[]>(() => {
     if (!focusNodeId) return [];
@@ -348,6 +716,33 @@ export const Canvas: React.FC<CanvasProps> = ({
   }, [map.root, focusNodeId]);
 
   const hasFocusPill = Boolean(focusNodeId && focusTrail.length > 0);
+  const connectingSourceNode = connectingFromId
+    ? layoutResult.nodeMap.get(connectingFromId) ?? null
+    : null;
+  const connectDragSourceNode = connectDrag?.active
+    ? layoutResult.nodeMap.get(connectDrag.fromNodeId) ?? null
+    : null;
+  const activeConnectPreview =
+    connectingFromId && connectPreview?.fromId === connectingFromId ? connectPreview : null;
+  const activeConnectSource = connectDragSourceNode ?? connectingSourceNode;
+  const activeConnectTargetId = connectDrag?.active
+    ? connectDrag.targetNodeId
+    : (activeConnectPreview?.hoverTargetId ?? null);
+  const activeConnectTargetNode = activeConnectTargetId
+    ? layoutResult.nodeMap.get(activeConnectTargetId) ?? null
+    : null;
+  const activeConnectCursor = connectDrag?.active
+    ? connectDrag.cursorWorld
+    : (activeConnectPreview?.world ?? null);
+
+  const previewConnectPath = useMemo(() => {
+    if (!activeConnectSource || !activeConnectCursor) return null;
+    return buildPreviewConnectionPath(
+      activeConnectSource,
+      activeConnectCursor,
+      activeConnectTargetNode,
+    );
+  }, [activeConnectSource, activeConnectCursor, activeConnectTargetNode]);
 
   const bgClass =
     map.settings.background === 'grid'
@@ -358,21 +753,247 @@ export const Canvas: React.FC<CanvasProps> = ({
 
   const fontStack = getFontCssStack(map.settings.font);
 
+  const scheduleClearNodeHover = (nodeId: string) => {
+    if (nodeHoverTimerRef.current) window.clearTimeout(nodeHoverTimerRef.current);
+    nodeHoverTimerRef.current = window.setTimeout(() => {
+      setHoveredNodeId((prev) => (prev === nodeId ? null : prev));
+    }, 140);
+  };
+
+  const scheduleClearChipHover = (relId: string) => {
+    if (chipHoverTimerRef.current) window.clearTimeout(chipHoverTimerRef.current);
+    chipHoverTimerRef.current = window.setTimeout(() => {
+      setHoveredChipRelId((prev) => (prev === relId ? null : prev));
+    }, 170);
+  };
+
+  const renderRelationshipSvgGroup = (item: RoutedRelationship, active: boolean) => {
+    const id = item.rel.id;
+    const isSel = id === selectedRelationshipId || id === editingRelationshipId;
+    const gradId = `ym-rel-grad-${id}`;
+    const showEndArrow = item.direction === 'forward' || item.direction === 'both';
+    const showStartArrow = item.direction === 'backward' || item.direction === 'both';
+    const markerEnd = showEndArrow ? `url(#ym-rel-arrow-end-${id})` : undefined;
+    const markerStart = showStartArrow ? `url(#ym-rel-arrow-start-${id})` : undefined;
+    const collapsedDash = item.fromCollapsed || item.toCollapsed;
+
+    const isChipPeekOnly = relationshipStyle === 'chips' && !isSel;
+
+    return (
+      <g
+        key={id}
+        data-rel-id={id}
+        className={`canvas-rel-group ${active ? 'active' : 'idle'} ${isSel ? 'selected' : ''}`}
+      >
+        {/* Wide transparent hit area for easy hover, click, double-click, and right-click */}
+        {!isChipPeekOnly && (
+          <path
+            d={item.path}
+            className="rel-hit-target"
+            strokeWidth={16}
+            onMouseEnter={() => {
+              if (chipHoverTimerRef.current) window.clearTimeout(chipHoverTimerRef.current);
+              setHoveredRelId(id);
+            }}
+            onMouseLeave={() => {
+              setHoveredRelId((prev) => (prev === id ? null : prev));
+            }}
+            onMouseDown={(e) => {
+              if (e.button !== 0) return;
+              e.stopPropagation();
+              setHoveredNodeId(null);
+              if (editingId) {
+                editCommittedRef.current = true;
+                onCommitEdit('stay');
+              }
+              if (editingRelationshipId && editingRelationshipId !== id) {
+                relEditCommittedRef.current = true;
+                onCommitEditRelationship('stay');
+              }
+              onSelectRelationship(id);
+            }}
+            onDoubleClick={(e) => {
+              e.stopPropagation();
+              onStartEditRelationship(id);
+            }}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              setHoveredNodeId(null);
+              onSelectRelationship(id);
+              onRelationshipContextMenu(e, id);
+            }}
+          />
+        )}
+
+        {/* Soft glow halo when active or selected */}
+        {active && (
+          <path
+            d={item.path}
+            className="canvas-rel-glow"
+            stroke={`url(#${gradId})`}
+            strokeWidth={isSel ? 8.5 : 5.5}
+            opacity={isSel ? (isDark ? 0.34 : 0.24) : isDark ? 0.22 : 0.14}
+          />
+        )}
+
+        {/* Primary stroke */}
+        <path
+          d={item.path}
+          className={`canvas-rel-path ${active ? 'active' : 'idle'} ${isSel ? 'selected' : ''} ${
+            active && !collapsedDash ? 'flow' : ''
+          }`}
+          stroke={`url(#${gradId})`}
+          strokeWidth={isSel ? 2.6 : active ? 2.15 : 1.5}
+          strokeDasharray={
+            collapsedDash ? '3 4' : active ? '5 4' : '2.5 4.5'
+          }
+          markerEnd={markerEnd}
+          markerStart={markerStart}
+        />
+
+        {/* Origin anchor dot on non-arrowhead endpoints when active */}
+        {active && !showStartArrow && (
+          <circle
+            cx={item.start.x}
+            cy={item.start.y}
+            r={3.2}
+            fill={item.fromColor}
+            stroke="var(--canvas-bg)"
+            strokeWidth={1.5}
+            className="canvas-rel-dot"
+          />
+        )}
+        {active && !showEndArrow && (
+          <circle
+            cx={item.end.x}
+            cy={item.end.y}
+            r={3.2}
+            fill={item.toColor}
+            stroke="var(--canvas-bg)"
+            strokeWidth={1.5}
+            className="canvas-rel-dot"
+          />
+        )}
+      </g>
+    );
+  };
+
+  const inactiveRelItems = useMemo(() => {
+    if (relationshipStyle !== 'ghost' && relationshipStyle !== 'corridor') return [];
+    return relationshipLayout.items.filter((item) => !isRelActive(item));
+  }, [relationshipStyle, relationshipLayout.items, isRelActive]);
+
+  const activeRelItems = useMemo(
+    () => relationshipLayout.items.filter((item) => isRelActive(item)),
+    [relationshipLayout.items, isRelActive],
+  );
+
+  const getPortalDockStyle = (n: PositionedNode): React.CSSProperties => {
+    const layout = map.settings.layout;
+    if (layout === 'org-down') {
+      if (!n.hasChildren || n.collapsed) {
+        return {
+          left: n.cx,
+          top: n.y + n.h + 7,
+          transform: 'translateX(-50%)',
+          justifyContent: 'center',
+        };
+      }
+      return {
+        left: n.cx,
+        top: n.y - 7,
+        transform: 'translate(-50%, -100%)',
+        justifyContent: 'center',
+      };
+    }
+    if (layout === 'org-up') {
+      if (!n.hasChildren || n.collapsed) {
+        return {
+          left: n.cx,
+          top: n.y - 7,
+          transform: 'translate(-50%, -100%)',
+          justifyContent: 'center',
+        };
+      }
+      return {
+        left: n.cx,
+        top: n.y + n.h + 7,
+        transform: 'translateX(-50%)',
+        justifyContent: 'center',
+      };
+    }
+    // Horizontal layouts: dock leaves cleanly on their outer side, non-leaves cleanly above
+    if (!n.hasChildren || n.collapsed) {
+      if (n.side === 'left' || layout === 'left-tree') {
+        return {
+          left: n.x - 8,
+          top: n.cy,
+          transform: 'translate(-100%, -50%)',
+          justifyContent: 'flex-end',
+        };
+      }
+      return {
+        left: n.x + n.w + 8,
+        top: n.cy,
+        transform: 'translateY(-50%)',
+        justifyContent: 'flex-start',
+      };
+    }
+    return {
+      left: n.cx,
+      top: n.y - 7,
+      transform: 'translate(-50%, -100%)',
+      justifyContent: 'center',
+    };
+  };
+
   return (
     <div
       ref={viewportRef}
       id="mindmap-canvas"
-      className={`canvas-viewport ${bgClass} ${isPanning ? 'panning' : ''}`}
+      className={`canvas-viewport ${bgClass} ${isPanning ? 'panning' : ''} ${
+        connectingFromId || connectDrag?.active ? 'connecting' : ''
+      }`}
       style={{
         backgroundPosition: `${camera.x}px ${camera.y}px`,
       }}
       onMouseDown={handleViewportMouseDown}
       onContextMenu={(e) => {
-        if ((e.target as HTMLElement).closest('.mind-node, .focus-pill, .find-pill')) return;
+        if (
+          (e.target as HTMLElement).closest(
+            '.mind-node, .focus-pill, .find-pill, .connect-pill, .rel-hit-target, .rel-label-pill, .rel-label-input-wrap, .portal-chip',
+          )
+        ) {
+          return;
+        }
         e.preventDefault();
         onCanvasContextMenu(e);
       }}
     >
+      {/* Connect Mode Banner Pill */}
+      {connectingSourceNode && (
+        <div
+          className={`connect-pill floating-chrome ${hasFocusPill ? 'with-focus-pill' : ''}`}
+          role="status"
+          onMouseDown={(e) => e.stopPropagation()}
+        >
+          <ArrowUpRight size={14} style={{ color: 'var(--accent-text)' }} />
+          <span>
+            Connect <strong>“{connectingSourceNode.node.text || 'Idea'}”</strong> — click any node
+          </span>
+          <span className="connect-pill-hint">Esc to cancel</span>
+          <button
+            type="button"
+            className="tree-mini-btn"
+            title="Cancel connect mode (Esc)"
+            onClick={onCancelConnect}
+          >
+            <X size={14} />
+          </button>
+        </div>
+      )}
+
       {/* Focus Mode Breadcrumb Pill */}
       {hasFocusPill && (
         <div
@@ -480,8 +1101,63 @@ export const Canvas: React.FC<CanvasProps> = ({
           fontFamily: fontStack,
         }}
       >
-        {/* Connectors SVG Layer */}
-        <svg className="canvas-edges-svg" width="1" height="1">
+        {/* Shared SVG Defs (Gradients & Arrowhead Markers for Cross-Node Relationships) */}
+        <svg className="canvas-edges-svg" width="1" height="1" aria-hidden="true">
+          <defs>
+            <marker
+              id="ym-rel-preview-arrow"
+              viewBox="0 0 10 10"
+              refX="7.5"
+              refY="5"
+              markerWidth="6.5"
+              markerHeight="6.5"
+              orient="auto-start-reverse"
+            >
+              <path d="M 1.5 1.5 L 8.5 5 L 1.5 8.5 z" fill="var(--accent)" />
+            </marker>
+            {relationshipLayout.items.map((item) => {
+              const id = item.rel.id;
+              return (
+                <React.Fragment key={id}>
+                  <linearGradient
+                    id={`ym-rel-grad-${id}`}
+                    gradientUnits="userSpaceOnUse"
+                    x1={item.start.x}
+                    y1={item.start.y}
+                    x2={item.end.x}
+                    y2={item.end.y}
+                  >
+                    <stop offset="0%" stopColor={item.fromColor} />
+                    <stop offset="100%" stopColor={item.toColor} />
+                  </linearGradient>
+                  <marker
+                    id={`ym-rel-arrow-end-${id}`}
+                    viewBox="0 0 10 10"
+                    refX="7.5"
+                    refY="5"
+                    markerWidth="6"
+                    markerHeight="6"
+                    orient="auto-start-reverse"
+                  >
+                    <path d="M 1.5 1.5 L 8.5 5 L 1.5 8.5 z" fill={item.toColor} />
+                  </marker>
+                  <marker
+                    id={`ym-rel-arrow-start-${id}`}
+                    viewBox="0 0 10 10"
+                    refX="7.5"
+                    refY="5"
+                    markerWidth="6"
+                    markerHeight="6"
+                    orient="auto-start-reverse"
+                  >
+                    <path d="M 1.5 1.5 L 8.5 5 L 1.5 8.5 z" fill={item.fromColor} />
+                  </marker>
+                </React.Fragment>
+              );
+            })}
+          </defs>
+
+          {/* Standard Tree Connectors */}
           {layoutResult.edges.map((edge) => (
             <path
               key={edge.id}
@@ -494,9 +1170,16 @@ export const Canvas: React.FC<CanvasProps> = ({
           ))}
         </svg>
 
+        {/* Inactive Cross-Links Layer (behind nodes for Ghost & Corridor modes) */}
+        {inactiveRelItems.length > 0 && (
+          <svg className="canvas-rel-svg rel-layer-bg" width="1" height="1">
+            {inactiveRelItems.map((item) => renderRelationshipSvgGroup(item, false))}
+          </svg>
+        )}
+
         {/* Nodes Layer */}
         {layoutResult.nodes.map((n) => {
-          const isSelected = n.id === selectedId;
+          const isSelected = n.id === selectedId && !selectedRelationshipId;
           const isEditing = n.id === editingId;
           const isMatch = matchSet.has(n.id);
           const isFilled = n.depth <= 1 && n.resolvedShape !== 'text';
@@ -509,6 +1192,10 @@ export const Canvas: React.FC<CanvasProps> = ({
               n.linkGroupId === activeLinkGroupId &&
               !isSelected,
           );
+          const isRelPeerHighlight = activeRelPeerNodeIds.has(n.id) && !isSelected;
+          const isConnectSource = activeConnectSource?.id === n.id;
+          const isConnectTarget = activeConnectTargetId === n.id;
+          const relCount = relationshipLayout.countsByNodeId.get(n.id) ?? 0;
 
           const borderRadius =
             n.resolvedShape === 'pill'
@@ -539,6 +1226,9 @@ export const Canvas: React.FC<CanvasProps> = ({
           const depthClass =
             n.depth === 0 ? 'depth-0' : n.depth === 1 ? 'depth-1' : 'depth-deep';
 
+          const connectHandleSide =
+            n.side === 'left' || map.settings.layout === 'left-tree' ? 'left' : 'right';
+
           return (
             <div
               key={n.id}
@@ -557,34 +1247,70 @@ export const Canvas: React.FC<CanvasProps> = ({
                 n.linkRole === 'source' ? 'is-link-source' : '',
                 n.linkRole === 'alias-descendant' ? 'is-linked-descendant' : '',
                 isLinkPeerHighlight ? 'link-peer-highlight' : '',
+                isRelPeerHighlight ? 'rel-peer-highlight' : '',
+                isConnectSource ? 'connect-source' : '',
+                isConnectTarget ? 'connect-target' : '',
               ]
                 .filter(Boolean)
                 .join(' ')}
               style={nodeStyle}
               onMouseEnter={() => {
+                if (nodeHoverTimerRef.current) window.clearTimeout(nodeHoverTimerRef.current);
+                setHoveredNodeId(n.id);
                 if (n.linkGroupId) setHoveredLinkGroupId(n.linkGroupId);
               }}
               onMouseLeave={() => {
+                scheduleClearNodeHover(n.id);
                 if (n.linkGroupId && hoveredLinkGroupId === n.linkGroupId) {
                   setHoveredLinkGroupId(null);
                 }
               }}
               onContextMenu={(e) => {
                 if (isEditing) return;
-                if ((e.target as HTMLElement).closest('.collapse-badge, .link-badge, .node-detail-icons')) return;
+                if (
+                  (e.target as HTMLElement).closest(
+                    '.collapse-badge, .link-badge, .node-detail-icons, .node-connect-handle, .rel-spotlight-pip',
+                  )
+                ) {
+                  return;
+                }
                 e.preventDefault();
                 e.stopPropagation();
                 onNodeContextMenu(e, n);
               }}
               onMouseDown={(e) => {
                 if (e.button !== 0) return;
-                if ((e.target as HTMLElement).closest('.collapse-badge, .link-badge, .node-detail-icons')) return;
+                if (
+                  (e.target as HTMLElement).closest(
+                    '.collapse-badge, .link-badge, .node-detail-icons, .node-connect-handle, .rel-spotlight-pip',
+                  )
+                ) {
+                  return;
+                }
                 if (isEditing) return;
 
                 e.stopPropagation();
+
+                // Click-to-connect completion
+                if (connectingFromId) {
+                  if (
+                    n.id === connectingFromId ||
+                    (connectingSourceNode && n.realNodeId === connectingSourceNode.realNodeId)
+                  ) {
+                    onCancelConnect();
+                  } else {
+                    onCreateRelationship(connectingFromId, n.id);
+                  }
+                  return;
+                }
+
                 if (editingId && editingId !== n.id) {
                   editCommittedRef.current = true;
                   onCommitEdit('stay');
+                }
+                if (editingRelationshipId) {
+                  relEditCommittedRef.current = true;
+                  onCommitEditRelationship('stay');
                 }
                 onSelectNode(n.id);
 
@@ -607,8 +1333,14 @@ export const Canvas: React.FC<CanvasProps> = ({
                 }
               }}
               onDoubleClick={(e) => {
-                if (isEditing) return;
-                if ((e.target as HTMLElement).closest('.collapse-badge, .link-badge, .node-detail-icons')) return;
+                if (isEditing || connectingFromId) return;
+                if (
+                  (e.target as HTMLElement).closest(
+                    '.collapse-badge, .link-badge, .node-detail-icons, .node-connect-handle, .rel-spotlight-pip',
+                  )
+                ) {
+                  return;
+                }
                 e.stopPropagation();
                 onStartEdit(n.id);
               }}
@@ -791,6 +1523,53 @@ export const Canvas: React.FC<CanvasProps> = ({
                 </button>
               )}
 
+              {/* Spotlight Mode Relationship Pip */}
+              {relationshipStyle === 'spotlight' && relCount > 0 && !isEditing && (
+                <button
+                  type="button"
+                  className={`rel-spotlight-pip ${isLinkHead ? 'shift-left' : ''} ${
+                    isSelected || isRelPeerHighlight || hoveredNodeId === n.id ? 'active' : ''
+                  }`}
+                  title={`${relCount} ${relCount === 1 ? 'connection' : 'connections'} — hover or click to reveal`}
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onSelectNode(n.id);
+                  }}
+                >
+                  <span>↗{relCount > 1 ? relCount : ''}</span>
+                </button>
+              )}
+
+              {/* Subtle Connect Handle on Selected Node (drag or click to link to another node) */}
+              {isSelected && !isEditing && !connectingFromId && !connectDrag?.active && (
+                <button
+                  type="button"
+                  className={`node-connect-handle ${connectHandleSide}`}
+                  aria-label="Connect to another node"
+                  title="Drag to connect to another node (or click to pick target)"
+                  onMouseDown={(e) => {
+                    if (e.button !== 0) return;
+                    e.stopPropagation();
+                    e.preventDefault();
+                    const world = screenToWorld(e.clientX, e.clientY) ?? { x: n.cx, y: n.cy };
+                    const initial: ConnectDragState = {
+                      fromNodeId: n.id,
+                      fromRealNodeId: n.realNodeId,
+                      startClientX: e.clientX,
+                      startClientY: e.clientY,
+                      cursorWorld: world,
+                      active: false,
+                      targetNodeId: null,
+                    };
+                    connectDragRef.current = initial;
+                    setConnectDrag(initial);
+                  }}
+                >
+                  <ArrowUpRight size={11} />
+                </button>
+              )}
+
               {/* Collapse / Expand Toggle Badge */}
               {n.hasChildren && (
                 <button
@@ -810,6 +1589,246 @@ export const Canvas: React.FC<CanvasProps> = ({
             </div>
           );
         })}
+
+        {/* Active Cross-Links & Live Preview SVG Layer (above nodes for crystal clarity) */}
+        {(activeRelItems.length > 0 || previewConnectPath) && (
+          <svg className="canvas-rel-svg rel-layer-fg" width="1" height="1">
+            {activeRelItems.map((item) => renderRelationshipSvgGroup(item, true))}
+            {previewConnectPath && (
+              <path
+                d={previewConnectPath}
+                className="rel-preview-path"
+                markerEnd="url(#ym-rel-preview-arrow)"
+              />
+            )}
+          </svg>
+        )}
+
+        {/* Portal Chips Layer (only in Portal Chips mode) */}
+        {relationshipStyle === 'chips' && relationshipLayout.chipsByNodeId.size > 0 && (
+          <div className="canvas-portal-chips-layer">
+            {Array.from(relationshipLayout.chipsByNodeId.entries()).map(([nodeId, chips]) => {
+              const host = layoutResult.nodeMap.get(nodeId);
+              if (!host) return null;
+              const isNodeFocused =
+                host.id === selectedId ||
+                host.id === hoveredNodeId ||
+                chips.some(
+                  (c) =>
+                    c.rel.id === selectedRelationshipId ||
+                    c.rel.id === editingRelationshipId ||
+                    c.rel.id === hoveredChipRelId ||
+                    c.rel.id === hoveredRelId,
+                );
+              const visibleChips = isNodeFocused ? chips : chips.slice(0, 2);
+              const hiddenExtra = chips.length - visibleChips.length;
+
+              return (
+                <div
+                  key={nodeId}
+                  className={`portal-chip-dock ${isNodeFocused ? 'focused' : ''}`}
+                  style={getPortalDockStyle(host)}
+                >
+                  {visibleChips.map((chip) => {
+                    const isChipActive =
+                      chip.rel.id === selectedRelationshipId ||
+                      chip.rel.id === hoveredChipRelId ||
+                      chip.rel.id === hoveredRelId;
+                    const tooltip = chip.rel.label
+                      ? `${chip.rel.label} (${chip.arrowGlyph} ${chip.partnerLabel}) — click to jump, right-click to edit`
+                      : `${chip.arrowGlyph} ${chip.partnerLabel} — click to jump, right-click to edit`;
+                    return (
+                      <button
+                        key={`${nodeId}-${chip.rel.id}`}
+                        type="button"
+                        className={`portal-chip ${isChipActive ? 'active' : ''}`}
+                        style={{ ['--chip-color' as string]: chip.partnerColor }}
+                        title={tooltip}
+                        onMouseEnter={() => {
+                          if (chipHoverTimerRef.current) window.clearTimeout(chipHoverTimerRef.current);
+                          setHoveredChipRelId(chip.rel.id);
+                        }}
+                        onMouseLeave={() => {
+                          scheduleClearChipHover(chip.rel.id);
+                        }}
+                        onMouseDown={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setHoveredChipRelId(null);
+                          onJumpToNode(chip.partnerId);
+                        }}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          onSelectRelationship(chip.rel.id);
+                          onRelationshipContextMenu(e, chip.rel.id);
+                        }}
+                      >
+                        <span className="portal-chip-glyph">{chip.arrowGlyph}</span>
+                        <span className="portal-chip-label">{chip.partnerLabel}</span>
+                      </button>
+                    );
+                  })}
+                  {hiddenExtra > 0 && (
+                    <span className="portal-chip-more" title={`${hiddenExtra} more connections`}>
+                      +{hiddenExtra}
+                    </span>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Active Cross-Link Labels & Inline Label Editor Layer */}
+        {activeRelItems.length > 0 && (
+          <div className="canvas-rel-labels-layer">
+            {activeRelItems.map((item) => {
+              const id = item.rel.id;
+              const isSel = id === selectedRelationshipId;
+              const isEditingThis = id === editingRelationshipId;
+              const collapsedHint = item.toCollapsed
+                ? `→ ${item.toOriginalLabel}`
+                : item.fromCollapsed
+                  ? `${item.fromOriginalLabel} →`
+                  : '';
+              const displayLabel = item.rel.label || collapsedHint;
+
+              if (isEditingThis) {
+                return (
+                  <div
+                    key={id}
+                    className="rel-label-input-wrap"
+                    style={{
+                      left: item.labelPos.x,
+                      top: item.labelPos.y,
+                      ['--rel-color' as string]: item.toColor,
+                    }}
+                    onMouseDown={(e) => e.stopPropagation()}
+                  >
+                    <input
+                      ref={relEditorRef}
+                      type="text"
+                      className="rel-label-input"
+                      value={editingRelationshipDraft}
+                      placeholder="Add label…"
+                      maxLength={160}
+                      onChange={(e) => onEditingRelationshipDraftChange(e.target.value)}
+                      onCompositionStart={() => {
+                        isComposingRef.current = true;
+                      }}
+                      onCompositionEnd={() => {
+                        isComposingRef.current = false;
+                      }}
+                      onBlur={() => {
+                        if (relEditCommittedRef.current) return;
+                        relEditCommittedRef.current = true;
+                        onCommitEditRelationship('stay');
+                      }}
+                      onKeyDown={(e) => {
+                        const mod = e.metaKey || e.ctrlKey;
+                        const lower = e.key.toLowerCase();
+                        if (mod && !e.altKey && (lower === 's' || lower === 'e' || lower === 'k' || lower === 'f')) {
+                          return;
+                        }
+                        e.stopPropagation();
+                        if (isComposingRef.current || e.nativeEvent.isComposing || e.keyCode === 229) {
+                          return;
+                        }
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          relEditCommittedRef.current = true;
+                          onCommitEditRelationship('stay');
+                        } else if (e.key === 'Escape') {
+                          e.preventDefault();
+                          relEditCommittedRef.current = true;
+                          onCommitEditRelationship('cancel');
+                        }
+                      }}
+                    />
+                  </div>
+                );
+              }
+
+              // Render pill when link has a label/collapsed hint OR when selected (clickable & draggable handle)
+              if (!displayLabel && !isSel) {
+                return null;
+              }
+
+              const isChipPeekOnly = relationshipStyle === 'chips' && !isSel;
+
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  data-rel-label-id={id}
+                  className={`rel-label-pill ${isSel ? 'selected' : ''} ${
+                    !displayLabel ? 'empty-hint' : ''
+                  } ${!item.rel.label && collapsedHint ? 'collapsed-hint' : ''} ${
+                    isChipPeekOnly ? 'chip-peek' : ''
+                  }`}
+                  style={{
+                    left: item.labelPos.x,
+                    top: item.labelPos.y,
+                    ['--rel-color' as string]: item.toColor,
+                  }}
+                  title={
+                    isSel
+                      ? 'Start typing to edit label · Drag to adjust curve · Del to remove'
+                      : 'Click to select connection · Double-click to edit label'
+                  }
+                  onMouseEnter={() => {
+                    if (isChipPeekOnly) return;
+                    if (chipHoverTimerRef.current) window.clearTimeout(chipHoverTimerRef.current);
+                    setHoveredRelId(id);
+                  }}
+                  onMouseLeave={() => {
+                    if (isChipPeekOnly) return;
+                    setHoveredRelId((prev) => (prev === id ? null : prev));
+                  }}
+                  onMouseDown={(e) => {
+                    if (isChipPeekOnly || e.button !== 0) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setHoveredNodeId(null);
+                    if (editingId) {
+                      editCommittedRef.current = true;
+                      onCommitEdit('stay');
+                    }
+                    if (!isSel) {
+                      onSelectRelationship(id);
+                      return;
+                    }
+                    // On an already-selected relationship, dragging bends the curve; plain click edits label
+                    const initial: CurveDragState = {
+                      relId: id,
+                      startClientX: e.clientX,
+                      startClientY: e.clientY,
+                      initialOffset: item.rel.curveOffset ?? 0,
+                      normal: item.normal,
+                      active: false,
+                      liveOffset: item.rel.curveOffset ?? 0,
+                    };
+                    curveDragRef.current = initial;
+                    setCurveDrag(initial);
+                  }}
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    onStartEditRelationship(id);
+                  }}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    onSelectRelationship(id);
+                    onRelationshipContextMenu(e, id);
+                  }}
+                >
+                  {displayLabel || 'Type to label…'}
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* Floating Drag Ghost */}
