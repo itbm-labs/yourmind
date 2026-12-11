@@ -8,6 +8,10 @@ export type LayoutType =
 
 export type LineStyle = 'curved' | 'elbow' | 'straight';
 
+export type RelationshipStyle = 'ghost' | 'spotlight' | 'corridor' | 'chips';
+
+export type RelationshipDirection = 'forward' | 'backward' | 'both' | 'none';
+
 export type ThemeId =
   | 'mint'
   | 'ocean'
@@ -28,10 +32,21 @@ export type ColorMode = 'light' | 'dark' | 'system';
 export interface MapSettings {
   layout: LayoutType;
   lineStyle: LineStyle;
+  relationshipStyle?: RelationshipStyle;
   theme: ThemeId;
   customPalette?: string[];
   font: FontFamily;
   background: CanvasBackground;
+}
+
+export interface NodeRelationship {
+  id: string;
+  fromId: string;
+  toId: string;
+  label?: string;
+  direction?: RelationshipDirection;
+  color?: string;
+  curveOffset?: number;
 }
 
 export interface NodeLink {
@@ -80,6 +95,7 @@ export interface MindMap {
   updatedAt: string;
   settings: MapSettings;
   root: MindNode;
+  relationships?: NodeRelationship[];
 }
 
 export interface VaultInfo {

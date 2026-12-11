@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUpCircle,
+  ArrowUpRight,
   Download,
   FilePlus,
   FileText,
@@ -17,7 +18,8 @@ import {
   Search,
   UnfoldVertical,
 } from 'lucide-react';
-import type { LayoutType, ThemeId, TreeEntry } from '../types/mindmap';
+import type { LayoutType, RelationshipStyle, ThemeId, TreeEntry } from '../types/mindmap';
+import { RELATIONSHIP_STYLE_OPTIONS } from '../state/relationshipLayout';
 import { COLOR_THEMES } from '../state/themes';
 import { LAYOUT_OPTIONS, LayoutIconSvg } from './TopBar';
 
@@ -39,6 +41,8 @@ interface CommandPaletteProps {
   onOpenMap: (path: string) => void;
   onNewMap: () => void;
   onChangeLayout: (layout: LayoutType) => void;
+  onChangeRelationshipStyle: (style: RelationshipStyle) => void;
+  onStartConnect: () => void;
   onChangeTheme: (theme: ThemeId) => void;
   onCycleColorMode: () => void;
   onFitToScreen: () => void;
@@ -75,6 +79,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onOpenMap,
   onNewMap,
   onChangeLayout,
+  onChangeRelationshipStyle,
+  onStartConnect,
   onChangeTheme,
   onCycleColorMode,
   onFitToScreen,
@@ -135,6 +141,14 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
 
     if (hasOpenMap) {
       actions.push(
+        {
+          id: 'cmd:connect-node',
+          group: 'View & navigation',
+          label: 'Connect selected node to another node…',
+          shortcut: 'Ctrl+Shift+L',
+          icon: <ArrowUpRight size={14} />,
+          run: onStartConnect,
+        },
         {
           id: 'cmd:details',
           group: 'View & navigation',
@@ -217,6 +231,16 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         });
       }
 
+      for (const rs of RELATIONSHIP_STYLE_OPTIONS) {
+        actions.push({
+          id: `rel-style:${rs.id}`,
+          group: 'Connection styles',
+          label: `Connections: ${rs.label}`,
+          icon: <ArrowUpRight size={14} />,
+          run: () => onChangeRelationshipStyle(rs.id),
+        });
+      }
+
       for (const t of COLOR_THEMES) {
         actions.push({
           id: `theme:${t.id}`,
@@ -271,6 +295,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     onOpenMap,
     onNewMap,
     onOpenVaultModal,
+    onStartConnect,
     onToggleDetails,
     onFitToScreen,
     onToggleFocus,
@@ -281,6 +306,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     onToggleInspector,
     onOpenExport,
     onChangeLayout,
+    onChangeRelationshipStyle,
     onChangeTheme,
     onCycleColorMode,
     onOpenUpdates,

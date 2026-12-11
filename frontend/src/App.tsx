@@ -39,9 +39,11 @@ import {
 import {
   LINK_INSTANCE_SEP,
   addChildNode,
+  addRelationship,
   addSiblingNode,
   composeChildInstanceId,
   deleteNode,
+  deleteRelationship,
   duplicateBranch,
   expandPathToNode,
   findLinkedAliases,
@@ -61,18 +63,25 @@ import {
   pasteLinkedNodeAsChild,
   pasteNodesAsChildren,
   pasteSubtreeAsChild,
+  pruneRelationships,
   reparentNode,
   reorderSibling,
   resolveCanonicalNode,
   resolveCanonicalNodeId,
+  reverseRelationship,
   searchNodes,
   setAllCollapsed,
   snapshotSubtreeForCopy,
   toggleCollapseNode,
   unlinkNode,
   updateNode,
+  updateRelationship,
   wouldCreateLinkCycle,
 } from './state/treeOps';
+import {
+  computeRoutedRelationships,
+  resolveRelationshipStyle,
+} from './state/relationshipLayout';
 import type {
   AppState,
   AttachmentPreview,
@@ -84,7 +93,9 @@ import type {
   NodeAttachment,
   NodeClipboard,
   NodeDetailSection,
+  NodeRelationship,
   OpenMapResponse,
+  RelationshipStyle,
   SaveStatus,
   ThemeId,
   TreeEntry,
@@ -106,6 +117,11 @@ interface EditingSession {
   isNew: boolean;
   baseHistory: HistoryState<MindMap> | null;
   fallbackSelectionId: string;
+}
+
+interface EditingRelationshipSession {
+  id: string;
+  draft: string;
 }
 
 function findFirstMapPath(entries: TreeEntry[]): string | null {
@@ -219,10 +235,15 @@ export default function App() {
 
   // Canvas interaction state
   const [selectedId, setSelectedId] = useState<string>('root');
+  const [selectedRelationshipId, setSelectedRelationshipId] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingDraft, setEditingDraft] = useState<string>('');
   const [editingSelectAll, setEditingSelectAll] = useState<boolean>(false);
   const [isNewEditingNode, setIsNewEditingNode] = useState(false);
+  const [editingRelationshipId, setEditingRelationshipId] = useState<string | null>(null);
+  const [editingRelationshipDraft, setEditingRelationshipDraft] = useState<string>('');
+  const [editingRelationshipSelectAll, setEditingRelationshipSelectAll] = useState<boolean>(false);
+  const [connectingFromId, setConnectingFromId] = useState<string | null>(null);
   const [focusNodeId, setFocusNodeId] = useState<string | null>(null);
 
   // Find overlay state
@@ -240,8 +261,11 @@ export default function App() {
   const latestVaultIdRef = useRef<string>('');
   const latestMapPathRef = useRef<string | null>(null);
   const selectedIdRef = useRef<string>('root');
+  const selectedRelationshipIdRef = useRef<string | null>(null);
+  const connectingFromIdRef = useRef<string | null>(null);
   const focusNodeIdRef = useRef<string | null>(null);
   const editingSessionRef = useRef<EditingSession | null>(null);
+  const editingRelSessionRef = useRef<EditingRelationshipSession | null>(null);
   const detailsDrawerRef = useRef<NodeDetailsDrawerHandle | null>(null);
   const detailsFocusSeqRef = useRef<number>(0);
   const updateStatusRef = useRef<UpdateStatus>(updateStatus);
@@ -277,10 +301,26 @@ export default function App() {
     setActiveMapPath(nextPath);
   }, []);
 
-  const applySelectedId = useCallback((id: string) => {
-    selectedIdRef.current = id;
-    setSelectedId(id);
+  const applySelectedRelationshipId = useCallback((id: string | null) => {
+    selectedRelationshipIdRef.current = id;
+    setSelectedRelationshipId(id);
   }, []);
+
+  const applyConnectingFromId = useCallback((id: string | null) => {
+    connectingFromIdRef.current = id;
+    setConnectingFromId(id);
+  }, []);
+
+  const applySelectedId = useCallback(
+    (id: string) => {
+      selectedIdRef.current = id;
+      setSelectedId(id);
+      if (selectedRelationshipIdRef.current !== null) {
+        applySelectedRelationshipId(null);
+      }
+    },
+    [applySelectedRelationshipId],
+  );
 
   const applyFocusNodeId = useCallback((id: string | null) => {
     const doc = historyRef.current?.present;
@@ -303,13 +343,21 @@ export default function App() {
     setClipboard(next);
   }, []);
 
+  const clearEditingRelationshipState = useCallback(() => {
+    editingRelSessionRef.current = null;
+    setEditingRelationshipId(null);
+    setEditingRelationshipDraft('');
+    setEditingRelationshipSelectAll(false);
+  }, []);
+
   const clearEditingState = useCallback(() => {
     editingSessionRef.current = null;
     setEditingId(null);
     setEditingDraft('');
     setEditingSelectAll(false);
     setIsNewEditingNode(false);
-  }, []);
+    clearEditingRelationshipState();
+  }, [clearEditingRelationshipState]);
 
   const updateSaveStatus = useCallback((status: SaveStatus) => {
     saveStatusRef.current = status;
@@ -667,12 +715,51 @@ export default function App() {
     [applyHistory, applySelectedId, clearEditingState, scheduleSave],
   );
 
+  const handleEditingRelationshipDraftChange = useCallback((text: string) => {
+    if (editingRelSessionRef.current) {
+      editingRelSessionRef.current = {
+        ...editingRelSessionRef.current,
+        draft: text,
+      };
+    }
+    setEditingRelationshipDraft(text);
+  }, []);
+
+  const handleCommitEditRelationship = useCallback(
+    (action: 'stay' | 'cancel') => {
+      const session = editingRelSessionRef.current;
+      const prevHist = historyRef.current;
+      if (!session || !prevHist) {
+        if (editingRelSessionRef.current) clearEditingRelationshipState();
+        return;
+      }
+      if (action === 'cancel') {
+        clearEditingRelationshipState();
+        return;
+      }
+      const activeDoc = prevHist.present;
+      const nextRels = updateRelationship(activeDoc.relationships, session.id, {
+        label: session.draft,
+      });
+      if (nextRels !== activeDoc.relationships) {
+        const nextHist = pushHistory(prevHist, { ...activeDoc, relationships: nextRels });
+        applyHistory(nextHist);
+        scheduleSave(nextHist.present);
+      }
+      clearEditingRelationshipState();
+    },
+    [applyHistory, clearEditingRelationshipState, scheduleSave],
+  );
+
   const commitActiveEditSync = useCallback(() => {
     if (editingSessionRef.current) {
       handleCommitEdit('stay');
     }
+    if (editingRelSessionRef.current) {
+      handleCommitEditRelationship('stay');
+    }
     detailsDrawerRef.current?.flushPendingNote();
-  }, [handleCommitEdit]);
+  }, [handleCommitEdit, handleCommitEditRelationship]);
 
   const confirmFlushBeforeNavigation = useCallback(async (): Promise<boolean> => {
     commitActiveEditSync();
@@ -694,6 +781,7 @@ export default function App() {
       const vaultId = latestVaultIdRef.current;
       const mapPath = latestMapPathRef.current;
       const session = editingSessionRef.current;
+      const relSession = editingRelSessionRef.current;
       const curHist = historyRef.current;
       const pending = pendingSaveRef.current;
 
@@ -717,6 +805,20 @@ export default function App() {
             root: updateNode(curHist.present.root, canonicalId, { text: cleaned }),
           };
           unloadKey = `edit::${vaultId}::${mapPath}::${canonicalId}::${cleaned}`;
+          hasUnsaved = true;
+        }
+      }
+
+      if (!unloadDoc && relSession && curHist) {
+        const nextRels = updateRelationship(curHist.present.relationships, relSession.id, {
+          label: relSession.draft,
+        });
+        if (nextRels !== curHist.present.relationships) {
+          unloadDoc = {
+            ...curHist.present,
+            relationships: nextRels,
+          };
+          unloadKey = `rel-edit::${vaultId}::${mapPath}::${relSession.id}::${relSession.draft}`;
           hasUnsaved = true;
         }
       }
@@ -800,12 +902,33 @@ export default function App() {
       const availW = Math.max(280, viewportSize.width - leftPad - rightPad);
       const availH = Math.max(220, viewportSize.height - topPad - bottomPad);
 
-      const contentW = Math.max(120, overrideLayout.bounds.width + 80);
-      const contentH = Math.max(90, overrideLayout.bounds.height + 80);
+      let minX = overrideLayout.bounds.minX;
+      let maxX = overrideLayout.bounds.maxX;
+      let minY = overrideLayout.bounds.minY;
+      let maxY = overrideLayout.bounds.maxY;
+
+      if (activeMap?.relationships && activeMap.relationships.length > 0) {
+        const relLayout = computeRoutedRelationships(
+          activeMap.relationships,
+          overrideLayout,
+          activeMap.root,
+          activeMap.settings.layout,
+          resolveRelationshipStyle(activeMap.settings),
+        );
+        if (relLayout.bounds) {
+          minX = Math.min(minX, relLayout.bounds.minX);
+          maxX = Math.max(maxX, relLayout.bounds.maxX);
+          minY = Math.min(minY, relLayout.bounds.minY);
+          maxY = Math.max(maxY, relLayout.bounds.maxY);
+        }
+      }
+
+      const contentW = Math.max(120, maxX - minX + 80);
+      const contentH = Math.max(90, maxY - minY + 80);
 
       const zoom = Math.min(1.25, Math.max(0.35, Math.min(availW / contentW, availH / contentH)));
-      const contentMidX = (overrideLayout.bounds.minX + overrideLayout.bounds.maxX) / 2;
-      const contentMidY = (overrideLayout.bounds.minY + overrideLayout.bounds.maxY) / 2;
+      const contentMidX = (minX + maxX) / 2;
+      const contentMidY = (minY + maxY) / 2;
 
       const targetCenterX = leftPad + availW / 2;
       const targetCenterY = topPad + availH / 2;
@@ -816,7 +939,7 @@ export default function App() {
         y: targetCenterY - contentMidY * zoom,
       });
     },
-    [layoutResult, sidebarOpen, inspectorOpen, detailsOpen, viewportSize],
+    [layoutResult, activeMap, sidebarOpen, inspectorOpen, detailsOpen, viewportSize],
   );
 
   // Smoothly pan camera if a newly selected/edited node falls outside comfortable margins
@@ -871,6 +994,8 @@ export default function App() {
     applyActiveMapPath(null);
     applyHistory(null);
     applySelectedId('root');
+    applySelectedRelationshipId(null);
+    applyConnectingFromId(null);
     clearEditingState();
     applyFocusNodeId(null);
     setContextMenu(null);
@@ -881,9 +1006,11 @@ export default function App() {
     resetSaveState('', null);
   }, [
     applyActiveMapPath,
+    applyConnectingFromId,
     applyFocusNodeId,
     applyHistory,
     applySelectedId,
+    applySelectedRelationshipId,
     clearEditingState,
     resetSaveState,
   ]);
@@ -894,6 +1021,8 @@ export default function App() {
       applyActiveMapPath(res.path);
       applyHistory(createHistory(normalised));
       applySelectedId(normalised.root.id);
+      applySelectedRelationshipId(null);
+      applyConnectingFromId(null);
       clearEditingState();
       applyFocusNodeId(null);
       setContextMenu(null);
@@ -907,9 +1036,11 @@ export default function App() {
     },
     [
       applyActiveMapPath,
+      applyConnectingFromId,
       applyFocusNodeId,
       applyHistory,
       applySelectedId,
+      applySelectedRelationshipId,
       clearEditingState,
       resetSaveState,
     ],
@@ -1402,7 +1533,7 @@ export default function App() {
 
   const commitMapMutation = useCallback(
     (mutator: (prev: MindMap) => MindMap): boolean => {
-      if (editingSessionRef.current) {
+      if (editingSessionRef.current || editingRelSessionRef.current) {
         commitActiveEditSync();
       }
       const prev = historyRef.current;
@@ -1428,12 +1559,19 @@ export default function App() {
       if (!isInstanceValidInRoot(nextPresent.root, selectedIdRef.current, nextEffRoot)) {
         applySelectedId(nextEffRoot.id);
       }
+      const selRel = selectedRelationshipIdRef.current;
+      if (selRel && !nextPresent.relationships?.some((r) => r.id === selRel)) {
+        applySelectedRelationshipId(null);
+      }
+      if (connectingFromIdRef.current) {
+        applyConnectingFromId(null);
+      }
     },
-    [applyFocusNodeId, applySelectedId],
+    [applyConnectingFromId, applyFocusNodeId, applySelectedId, applySelectedRelationshipId],
   );
 
   const handleUndo = useCallback(() => {
-    if (editingSessionRef.current) {
+    if (editingSessionRef.current || editingRelSessionRef.current) {
       commitActiveEditSync();
     } else {
       detailsDrawerRef.current?.flushPendingNote();
@@ -1448,7 +1586,7 @@ export default function App() {
   }, [applyHistory, commitActiveEditSync, revalidateSelectionAfterHistoryStep, scheduleSave]);
 
   const handleRedo = useCallback(() => {
-    if (editingSessionRef.current) {
+    if (editingSessionRef.current || editingRelSessionRef.current) {
       commitActiveEditSync();
     } else {
       detailsDrawerRef.current?.flushPendingNote();
@@ -1664,12 +1802,18 @@ export default function App() {
       const wasAlias = Boolean(targetLeaf?.linkTo);
       const leafParent = findParent(currentDoc.root, leafId)?.parent ?? null;
 
-      const { root, fallbackSelectionId, promotedAliasIds } = deleteNode(
+      const { root, fallbackSelectionId, promotedAliasIds, promotedFromTo } = deleteNode(
         currentDoc.root,
         leafId,
         currentDoc.settings.layout,
       );
       if (root === currentDoc.root) return false;
+
+      const nextRelationships = pruneRelationships(
+        currentDoc.relationships,
+        root,
+        promotedFromTo,
+      );
 
       let nextSelection = fallbackSelectionId;
       if (isMirroredInstanceId(nodeId)) {
@@ -1681,10 +1825,20 @@ export default function App() {
         }
       }
 
-      const nextHist = pushHistory(prevHist, { ...currentDoc, root });
+      const nextDoc: MindMap = { ...currentDoc, root };
+      if (nextRelationships) nextDoc.relationships = nextRelationships;
+      else delete nextDoc.relationships;
+
+      const nextHist = pushHistory(prevHist, nextDoc);
       applyHistory(nextHist);
       scheduleSave(nextHist.present);
       applySelectedId(nextSelection);
+      if (
+        selectedRelationshipIdRef.current &&
+        !nextRelationships?.some((r) => r.id === selectedRelationshipIdRef.current)
+      ) {
+        applySelectedRelationshipId(null);
+      }
       clearEditingState();
 
       if (!opts?.silent) {
@@ -1699,6 +1853,7 @@ export default function App() {
     [
       applyHistory,
       applySelectedId,
+      applySelectedRelationshipId,
       clearEditingState,
       commitActiveEditSync,
       scheduleSave,
@@ -1882,6 +2037,133 @@ export default function App() {
       }
     },
     [commitMapMutation, showToast],
+  );
+
+  // --- Cross-Node Relationship (Connection) Handlers ---
+
+  const handleStartConnect = useCallback(
+    (fromId: string) => {
+      commitActiveEditSync();
+      setContextMenu(null);
+      applySelectedRelationshipId(null);
+      applyConnectingFromId(fromId);
+    },
+    [applyConnectingFromId, applySelectedRelationshipId, commitActiveEditSync],
+  );
+
+  const handleCancelConnect = useCallback(() => {
+    applyConnectingFromId(null);
+  }, [applyConnectingFromId]);
+
+  const handleCreateRelationship = useCallback(
+    (fromId: string, toId: string) => {
+      commitActiveEditSync();
+      applyConnectingFromId(null);
+      const prevHist = historyRef.current;
+      if (!prevHist) return;
+      const doc = prevHist.present;
+      const res = addRelationship(doc.relationships, doc.root, fromId, toId);
+      if (!res.relationship) return;
+      if (res.existed) {
+        applySelectedRelationshipId(res.relationship.id);
+        showToast('Already connected — start typing to label or press Del to remove');
+        return;
+      }
+      const nextHist = pushHistory(prevHist, {
+        ...doc,
+        relationships: res.relationships,
+      });
+      applyHistory(nextHist);
+      scheduleSave(nextHist.present);
+      applySelectedRelationshipId(res.relationship.id);
+      showToast('Connected — start typing to add a label');
+    },
+    [
+      applyConnectingFromId,
+      applyHistory,
+      applySelectedRelationshipId,
+      commitActiveEditSync,
+      scheduleSave,
+      showToast,
+    ],
+  );
+
+  const handleStartEditRelationship = useCallback(
+    (relId: string, initialText?: string) => {
+      if (editingRelSessionRef.current?.id === relId) return;
+      if (editingSessionRef.current || editingRelSessionRef.current) {
+        commitActiveEditSync();
+      }
+      const currentDoc = historyRef.current?.present;
+      if (!currentDoc) return;
+      const rel = currentDoc.relationships?.find((r) => r.id === relId);
+      if (!rel) return;
+      const draft = initialText !== undefined ? initialText : rel.label ?? '';
+      const selectAll = initialText === undefined;
+
+      editingRelSessionRef.current = { id: relId, draft };
+      applySelectedRelationshipId(relId);
+      setEditingRelationshipId(relId);
+      setEditingRelationshipDraft(draft);
+      setEditingRelationshipSelectAll(selectAll);
+    },
+    [applySelectedRelationshipId, commitActiveEditSync],
+  );
+
+  const handleUpdateRelationship = useCallback(
+    (
+      relId: string,
+      patch: Partial<Pick<NodeRelationship, 'label' | 'direction' | 'color' | 'curveOffset'>>,
+    ) => {
+      commitMapMutation((doc) => {
+        const nextRels = updateRelationship(doc.relationships, relId, patch);
+        if (nextRels === doc.relationships) return doc;
+        return { ...doc, relationships: nextRels };
+      });
+    },
+    [commitMapMutation],
+  );
+
+  const handleReverseRelationship = useCallback(
+    (relId: string) => {
+      const changed = commitMapMutation((doc) => {
+        const nextRels = reverseRelationship(doc.relationships, relId);
+        if (nextRels === doc.relationships) return doc;
+        return { ...doc, relationships: nextRels };
+      });
+      if (changed) {
+        showToast('Reversed connection direction');
+      }
+    },
+    [commitMapMutation, showToast],
+  );
+
+  const handleDeleteRelationship = useCallback(
+    (relId: string) => {
+      commitActiveEditSync();
+      const changed = commitMapMutation((doc) => {
+        const nextRels = deleteRelationship(doc.relationships, relId);
+        if (nextRels === doc.relationships) return doc;
+        const nextDoc: MindMap = { ...doc };
+        if (nextRels) nextDoc.relationships = nextRels;
+        else delete nextDoc.relationships;
+        return nextDoc;
+      });
+      if (changed) {
+        if (selectedRelationshipIdRef.current === relId) {
+          applySelectedRelationshipId(null);
+        }
+        clearEditingRelationshipState();
+        showToast('Removed connection');
+      }
+    },
+    [
+      applySelectedRelationshipId,
+      clearEditingRelationshipState,
+      commitActiveEditSync,
+      commitMapMutation,
+      showToast,
+    ],
   );
 
   // --- Copy / Cut / Paste / Paste as Linked ---
@@ -2361,6 +2643,33 @@ export default function App() {
     [commitActiveEditSync, layoutResult, selectAndRevealNode],
   );
 
+  const handleOpenRelationshipContextMenu = useCallback(
+    (e: React.MouseEvent, relId: string) => {
+      commitActiveEditSync();
+      applySelectedRelationshipId(relId);
+      const doc = historyRef.current?.present;
+      if (!doc) return;
+      const rel = doc.relationships?.find((r) => r.id === relId);
+      if (!rel) return;
+      const fromNode = findNode(doc.root, rel.fromId);
+      const toNode = findNode(doc.root, rel.toId);
+      setContextMenu({
+        kind: 'relationship',
+        x: e.clientX,
+        y: e.clientY,
+        relId: rel.id,
+        fromId: rel.fromId,
+        toId: rel.toId,
+        fromLabel: formatShortLabel(fromNode?.text, 20),
+        toLabel: formatShortLabel(toNode?.text, 20),
+        hasLabel: Boolean(rel.label && rel.label.trim().length > 0),
+        direction: rel.direction ?? 'forward',
+        hasCurveOffset: Boolean(rel.curveOffset && rel.curveOffset !== 0),
+      });
+    },
+    [applySelectedRelationshipId, commitActiveEditSync],
+  );
+
   const handleOpenCanvasContextMenu = useCallback(
     (e: React.MouseEvent) => {
       commitActiveEditSync();
@@ -2469,7 +2778,14 @@ export default function App() {
       if (vaultModalOpen || paletteOpen || exportOpen || shortcutsOpen || updateModalOpen) {
         return true;
       }
-      if (editingId !== null || editingSessionRef.current !== null) return true;
+      if (
+        editingId !== null ||
+        editingSessionRef.current !== null ||
+        editingRelationshipId !== null ||
+        editingRelSessionRef.current !== null
+      ) {
+        return true;
+      }
       if (!historyRef.current?.present) return true;
       const el = target as HTMLElement | null;
       if (el?.tagName === 'INPUT' || el?.tagName === 'TEXTAREA' || el?.isContentEditable) {
@@ -2538,6 +2854,7 @@ export default function App() {
     };
   }, [
     editingId,
+    editingRelationshipId,
     exportOpen,
     handleCopyNode,
     handleCutNode,
@@ -2643,10 +2960,26 @@ export default function App() {
           }
           return;
         }
+        if (connectingFromIdRef.current !== null) {
+          e.preventDefault();
+          handleCancelConnect();
+          return;
+        }
+        if (editingRelationshipId !== null || editingRelSessionRef.current !== null) {
+          e.preventDefault();
+          handleCommitEditRelationship('cancel');
+          clearEditingRelationshipState();
+          return;
+        }
         if (editingId !== null || editingSessionRef.current !== null) {
           e.preventDefault();
           handleCommitEdit('cancel');
           clearEditingState();
+          return;
+        }
+        if (selectedRelationshipIdRef.current !== null) {
+          e.preventDefault();
+          applySelectedRelationshipId(null);
           return;
         }
         if (findOpen) {
@@ -2670,7 +3003,7 @@ export default function App() {
       }
 
       // Stop here if a modal is open or user is typing in any input/textarea
-      if (anyModalOpen || isInputFocused || editingId !== null) {
+      if (anyModalOpen || isInputFocused || editingId !== null || editingRelationshipId !== null) {
         return;
       }
 
@@ -2678,6 +3011,74 @@ export default function App() {
 
       const rootBoundary = effectiveRoot?.id ?? activeMap.root.id;
       const leafId = getInstanceLeafNodeId(selectedId);
+
+      // Connect selected node to another node (Ctrl+Shift+L / Cmd+Shift+L)
+      if (mod && e.shiftKey && !e.altKey && lowerKey === 'l') {
+        e.preventDefault();
+        if (connectingFromIdRef.current) {
+          handleCancelConnect();
+        } else {
+          handleStartConnect(selectedId);
+        }
+        return;
+      }
+
+      // Zoom shortcuts
+      if (mod && e.key === '0') {
+        e.preventDefault();
+        fitToScreen();
+        return;
+      }
+      if (mod && e.key === '1') {
+        e.preventDefault();
+        setCamera((prev) => ({ ...prev, zoom: 1 }));
+        return;
+      }
+      if (mod && (e.key === '=' || e.key === '+')) {
+        e.preventDefault();
+        setCamera((prev) => ({ ...prev, zoom: Math.min(2.6, prev.zoom * 1.15) }));
+        return;
+      }
+      if (mod && e.key === '-') {
+        e.preventDefault();
+        setCamera((prev) => ({ ...prev, zoom: Math.max(0.25, prev.zoom / 1.15) }));
+        return;
+      }
+
+      // Undo / Redo
+      if (mod && lowerKey === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) handleRedo();
+        else handleUndo();
+        return;
+      }
+      if (mod && lowerKey === 'y') {
+        e.preventDefault();
+        handleRedo();
+        return;
+      }
+
+      // --- Selected Cross-Node Connection Actions ---
+      // Clicking an arrow selects it: Delete/Backspace deletes it, F2/Enter edits label,
+      // and typing ANY printable character immediately starts typing its label!
+      const activeRelId = selectedRelationshipIdRef.current;
+      if (activeRelId) {
+        if (e.key === 'Delete' || e.key === 'Backspace') {
+          e.preventDefault();
+          handleDeleteRelationship(activeRelId);
+          return;
+        }
+        if (e.key === 'F2' || (e.key === 'Enter' && !mod && !e.altKey)) {
+          e.preventDefault();
+          handleStartEditRelationship(activeRelId);
+          return;
+        }
+        if (!mod && !e.altKey && e.key.length === 1 && e.key !== ' ') {
+          e.preventDefault();
+          handleStartEditRelationship(activeRelId, e.key);
+          return;
+        }
+      }
 
       // Copy / Cut / Paste / Paste as Linked
       if (mod && !e.altKey && !e.shiftKey && lowerKey === 'c') {
@@ -2722,41 +3123,6 @@ export default function App() {
           lastClipboardActionRef.current = { type: 'paste', at: Date.now() };
           void handlePasteNormal(selectedIdRef.current);
         }, 45);
-        return;
-      }
-
-      // Zoom shortcuts
-      if (mod && e.key === '0') {
-        e.preventDefault();
-        fitToScreen();
-        return;
-      }
-      if (mod && e.key === '1') {
-        e.preventDefault();
-        setCamera((prev) => ({ ...prev, zoom: 1 }));
-        return;
-      }
-      if (mod && (e.key === '=' || e.key === '+')) {
-        e.preventDefault();
-        setCamera((prev) => ({ ...prev, zoom: Math.min(2.6, prev.zoom * 1.15) }));
-        return;
-      }
-      if (mod && e.key === '-') {
-        e.preventDefault();
-        setCamera((prev) => ({ ...prev, zoom: Math.max(0.25, prev.zoom / 1.15) }));
-        return;
-      }
-
-      // Undo / Redo
-      if (mod && lowerKey === 'z') {
-        e.preventDefault();
-        if (e.shiftKey) handleRedo();
-        else handleUndo();
-        return;
-      }
-      if (mod && lowerKey === 'y') {
-        e.preventDefault();
-        handleRedo();
         return;
       }
 
@@ -2918,7 +3284,9 @@ export default function App() {
     activeMap,
     layoutResult,
     selectedId,
+    selectedRelationshipId,
     editingId,
+    editingRelationshipId,
     focusNodeId,
     effectiveRoot,
     findOpen,
@@ -2938,9 +3306,12 @@ export default function App() {
     handleToggleDetails,
     handleToggleInspector,
     handleCommitEdit,
+    handleCommitEditRelationship,
     clearEditingState,
+    clearEditingRelationshipState,
     applyFocusNodeId,
     applySelectedId,
+    applySelectedRelationshipId,
     fitToScreen,
     handleUndo,
     handleRedo,
@@ -2948,6 +3319,10 @@ export default function App() {
     handleAddChild,
     handleAddSibling,
     handleStartEdit,
+    handleStartEditRelationship,
+    handleStartConnect,
+    handleCancelConnect,
+    handleDeleteRelationship,
     handleToggleCollapse,
     handleDeleteNode,
     handleCopyNode,
@@ -2962,6 +3337,10 @@ export default function App() {
     if (!activeMap) return null;
     return resolveCanonicalNode(activeMap.root, selectedId) ?? activeMap.root;
   }, [activeMap, selectedId]);
+  const selectedRelationship = useMemo<NodeRelationship | null>(() => {
+    if (!activeMap || !selectedRelationshipId) return null;
+    return activeMap.relationships?.find((r) => r.id === selectedRelationshipId) ?? null;
+  }, [activeMap, selectedRelationshipId]);
   const selectedHasDetails = useMemo(
     () => getNodeDetailsSummary(selectedNode).hasAny,
     [selectedNode],
@@ -3153,19 +3532,34 @@ export default function App() {
             camera={camera}
             onCameraChange={setCamera}
             selectedId={selectedId}
+            selectedRelationshipId={selectedRelationshipId}
             editingId={editingId}
             editingDraft={editingDraft}
             editingSelectAll={editingSelectAll}
             isNewEditingNode={isNewEditingNode}
+            editingRelationshipId={editingRelationshipId}
+            editingRelationshipDraft={editingRelationshipDraft}
+            editingRelationshipSelectAll={editingRelationshipSelectAll}
+            connectingFromId={connectingFromId}
             focusNodeId={focusNodeId}
             findOpen={findOpen}
             findQuery={findQuery}
             findMatches={findMatches}
             findIndex={clampedFindIndex}
             onSelectNode={applySelectedId}
+            onSelectRelationship={applySelectedRelationshipId}
             onStartEdit={handleStartEdit}
             onEditingDraftChange={handleEditingDraftChange}
             onCommitEdit={handleCommitEdit}
+            onStartEditRelationship={handleStartEditRelationship}
+            onEditingRelationshipDraftChange={handleEditingRelationshipDraftChange}
+            onCommitEditRelationship={handleCommitEditRelationship}
+            onStartConnect={handleStartConnect}
+            onCreateRelationship={handleCreateRelationship}
+            onCancelConnect={handleCancelConnect}
+            onUpdateRelationshipCurve={(id, curveOffset) =>
+              handleUpdateRelationship(id, { curveOffset })
+            }
             onToggleCollapse={handleToggleCollapse}
             onReparentNode={handleReparentNode}
             onFocusNode={applyFocusNodeId}
@@ -3177,8 +3571,13 @@ export default function App() {
               setFindIndex(0);
             }}
             onNodeContextMenu={handleOpenNodeContextMenu}
+            onRelationshipContextMenu={handleOpenRelationshipContextMenu}
             onCanvasContextMenu={handleOpenCanvasContextMenu}
             onJumpToLinkedPeer={handleJumpToLinkedPeer}
+            onJumpToNode={(nodeId) => {
+              commitActiveEditSync();
+              selectAndRevealNode(nodeId);
+            }}
             onOpenNodeDetails={handleOpenNodeDetails}
             viewportRef={viewportRef}
           />
@@ -3201,11 +3600,19 @@ export default function App() {
           <BottomBar
             zoom={camera.zoom}
             canAddSibling={selectedId !== (effectiveRoot?.id ?? activeMap.root.id)}
+            isConnecting={Boolean(connectingFromId)}
             sidebarOpen={sidebarOpen}
             inspectorOpen={inspectorOpen}
             detailsOpen={detailsOpen}
             onAddChild={() => handleAddChild()}
             onAddSibling={() => handleAddSibling(undefined, 'after')}
+            onStartConnect={() => {
+              if (connectingFromIdRef.current) {
+                handleCancelConnect();
+              } else {
+                handleStartConnect(selectedIdRef.current);
+              }
+            }}
             onZoomIn={() => handleZoomBy(1.18)}
             onZoomOut={() => handleZoomBy(1 / 1.18)}
             onResetZoom={() => setCamera((prev) => ({ ...prev, zoom: 1 }))}
@@ -3240,6 +3647,7 @@ export default function App() {
               selectedNode={selectedNode}
               selectedPositioned={selectedPositioned}
               selectedDepth={selectedPositioned?.depth ?? 0}
+              selectedRelationship={selectedRelationship}
               isDark={isDark}
               focusNodeId={focusNodeId}
               rootBoundaryId={effectiveRoot?.id ?? activeMap.root.id}
@@ -3252,6 +3660,15 @@ export default function App() {
               onJumpToLinkedPeer={handleJumpToLinkedPeer}
               onUnlinkNode={handleUnlinkNode}
               onOpenDetails={() => handleOpenNodeDetails(selectedIdRef.current)}
+              onStartConnect={handleStartConnect}
+              onSelectRelationship={applySelectedRelationshipId}
+              onUpdateRelationship={handleUpdateRelationship}
+              onReverseRelationship={handleReverseRelationship}
+              onDeleteRelationship={handleDeleteRelationship}
+              onJumpToNode={(nodeId) => {
+                commitActiveEditSync();
+                selectAndRevealNode(nodeId);
+              }}
               onClose={() => setInspectorOpen(false)}
             />
           )}
@@ -3268,6 +3685,7 @@ export default function App() {
               onNewSibling={(id) => handleAddSibling(id, 'after')}
               onRename={(id) => handleStartEdit(id)}
               onOpenDetails={(id) => handleOpenNodeDetails(id)}
+              onConnectNode={(id) => handleStartConnect(id)}
               onCopy={(id) => {
                 handleCopyNode(id);
               }}
@@ -3295,6 +3713,19 @@ export default function App() {
               onDelete={(id) => {
                 handleDeleteNode(id);
               }}
+              onEditRelationshipLabel={(relId) => handleStartEditRelationship(relId)}
+              onReverseRelationship={(relId) => handleReverseRelationship(relId)}
+              onSetRelationshipDirection={(relId, dir) =>
+                handleUpdateRelationship(relId, { direction: dir })
+              }
+              onResetRelationshipCurve={(relId) =>
+                handleUpdateRelationship(relId, { curveOffset: 0 })
+              }
+              onJumpToNode={(nodeId) => {
+                commitActiveEditSync();
+                selectAndRevealNode(nodeId);
+              }}
+              onDeleteRelationship={(relId) => handleDeleteRelationship(relId)}
               onFitToScreen={() => fitToScreen()}
               onResetZoom={() => setCamera((prev) => ({ ...prev, zoom: 1 }))}
               onExpandAll={handleExpandAll}
@@ -3372,6 +3803,10 @@ export default function App() {
           }}
           onNewMap={() => void handleCreateMap(selectedFolderRel, 'New mind map')}
           onChangeLayout={(layout) => handleUpdateSettings({ layout })}
+          onChangeRelationshipStyle={(relationshipStyle: RelationshipStyle) =>
+            handleUpdateSettings({ relationshipStyle })
+          }
+          onStartConnect={() => handleStartConnect(selectedIdRef.current)}
           onChangeTheme={(theme: ThemeId) => handleUpdateSettings({ theme })}
           onCycleColorMode={() => void handleCycleColorMode()}
           onFitToScreen={() => fitToScreen()}

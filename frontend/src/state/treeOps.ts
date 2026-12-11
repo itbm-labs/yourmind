@@ -1,4 +1,11 @@
-import type { LayoutType, MindNode, NodeAttachment, NodeLink } from '../types/mindmap';
+import type {
+  LayoutType,
+  MindNode,
+  NodeAttachment,
+  NodeLink,
+  NodeRelationship,
+  RelationshipDirection,
+} from '../types/mindmap';
 
 const MAX_TREE_DEPTH = 256;
 const MAX_SEARCH_NODES = 25_000;
@@ -894,7 +901,12 @@ export function deleteNode(
   root: MindNode,
   nodeId: string,
   layout?: LayoutType,
-): { root: MindNode; fallbackSelectionId: string; promotedAliasIds?: string[] } {
+): {
+  root: MindNode;
+  fallbackSelectionId: string;
+  promotedAliasIds?: string[];
+  promotedFromTo?: Map<string, string>;
+} {
   if (root.id === nodeId) {
     return { root, fallbackSelectionId: root.id };
   }
@@ -957,6 +969,7 @@ export function deleteNode(
   const promotions = new Map<string, MindNode>(); // aliasId -> canonical source node to adopt
   const retargets = new Map<string, string>(); // aliasId -> new canonical source ID
   const promotedAliasIds: string[] = [];
+  const promotedFromTo = new Map<string, string>();
 
   for (const [sourceId, aliasIds] of survivingAliasesBySource.entries()) {
     const sourceNode = doomedNodes.get(sourceId);
@@ -964,6 +977,7 @@ export function deleteNode(
     const primaryAliasId = aliasIds[0];
     promotions.set(primaryAliasId, sourceNode);
     promotedAliasIds.push(primaryAliasId);
+    promotedFromTo.set(sourceId, primaryAliasId);
     for (let i = 1; i < aliasIds.length; i++) {
       retargets.set(aliasIds[i], primaryAliasId);
     }
@@ -1033,7 +1047,7 @@ export function deleteNode(
   if (promotedAliasIds.length > 0) {
     nextRoot = sanitiseLinksInTree(nextRoot);
   }
-  return { root: nextRoot, fallbackSelectionId, promotedAliasIds };
+  return { root: nextRoot, fallbackSelectionId, promotedAliasIds, promotedFromTo };
 }
 
 export function toggleCollapseNode(root: MindNode, nodeId: string): MindNode {
@@ -1741,4 +1755,193 @@ export function toggleMarkdownTaskLine(markdown: string, lineIndex: number): str
   lines[lineIndex] = updated;
   return lines.join('\n');
 }
+
+// --- Cross-Node Relationship Operations ---
+
+export function generateRelationshipId(): string {
+  const c = typeof globalThis !== 'undefined' ? globalThis.crypto : undefined;
+  if (c && typeof c.randomUUID === 'function') {
+    return `rel_${c.randomUUID().slice(0, 12)}`;
+  }
+  if (c && typeof c.getRandomValues === 'function') {
+    const bytes = new Uint8Array(6);
+    c.getRandomValues(bytes);
+    return 'rel_' + Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  }
+  return `rel_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+export function addRelationship(
+  relationships: NodeRelationship[] | undefined,
+  root: MindNode,
+  fromNodeId: string,
+  toNodeId: string,
+  opts?: { label?: string; direction?: RelationshipDirection; color?: string },
+): {
+  relationships: NodeRelationship[];
+  relationship: NodeRelationship | null;
+  existed: boolean;
+} {
+  const list = Array.isArray(relationships) ? relationships : [];
+  const fromId = getInstanceLeafNodeId(fromNodeId);
+  const toId = getInstanceLeafNodeId(toNodeId);
+  if (!fromId || !toId || fromId === toId) {
+    return { relationships: list, relationship: null, existed: false };
+  }
+  const index = buildNodeIndex(root);
+  if (!index.has(fromId) || !index.has(toId)) {
+    return { relationships: list, relationship: null, existed: false };
+  }
+
+  // If an identical directional link already exists, surface it instead of stacking duplicates.
+  const existing = list.find((r) => r.fromId === fromId && r.toId === toId);
+  if (existing) {
+    return { relationships: list, relationship: existing, existed: true };
+  }
+
+  const label = opts?.label?.trim() || undefined;
+  const rel: NodeRelationship = {
+    id: generateRelationshipId(),
+    fromId,
+    toId,
+    ...(label ? { label } : {}),
+    direction: opts?.direction ?? 'forward',
+    ...(opts?.color ? { color: opts.color } : {}),
+  };
+  return { relationships: [...list, rel], relationship: rel, existed: false };
+}
+
+export function updateRelationship(
+  relationships: NodeRelationship[] | undefined,
+  id: string,
+  patch: Partial<Pick<NodeRelationship, 'label' | 'direction' | 'color' | 'curveOffset' | 'fromId' | 'toId'>>,
+): NodeRelationship[] | undefined {
+  if (!Array.isArray(relationships) || relationships.length === 0) return relationships;
+  let changed = false;
+  const next = relationships.map((rel) => {
+    if (rel.id !== id) return rel;
+    const updated: NodeRelationship = { ...rel };
+    if ('label' in patch) {
+      const cleaned = typeof patch.label === 'string' ? patch.label.trim().slice(0, 160) : '';
+      if (cleaned) updated.label = cleaned;
+      else delete updated.label;
+    }
+    if ('direction' in patch && patch.direction) {
+      updated.direction = patch.direction;
+    }
+    if ('color' in patch) {
+      const col = typeof patch.color === 'string' ? patch.color.trim() : '';
+      if (col) updated.color = col;
+      else delete updated.color;
+    }
+    if ('curveOffset' in patch) {
+      const off =
+        typeof patch.curveOffset === 'number' && Number.isFinite(patch.curveOffset)
+          ? Math.round(Math.max(-600, Math.min(600, patch.curveOffset)) * 10) / 10
+          : 0;
+      if (off !== 0) updated.curveOffset = off;
+      else delete updated.curveOffset;
+    }
+    if ('fromId' in patch && patch.fromId) {
+      updated.fromId = patch.fromId;
+    }
+    if ('toId' in patch && patch.toId) {
+      updated.toId = patch.toId;
+    }
+    if (
+      updated.label !== rel.label ||
+      updated.direction !== rel.direction ||
+      updated.color !== rel.color ||
+      updated.curveOffset !== rel.curveOffset ||
+      updated.fromId !== rel.fromId ||
+      updated.toId !== rel.toId
+    ) {
+      changed = true;
+      return updated;
+    }
+    return rel;
+  });
+  return changed ? next : relationships;
+}
+
+export function reverseRelationship(
+  relationships: NodeRelationship[] | undefined,
+  id: string,
+): NodeRelationship[] | undefined {
+  if (!Array.isArray(relationships) || relationships.length === 0) return relationships;
+  let changed = false;
+  const next = relationships.map((rel) => {
+    if (rel.id !== id) return rel;
+    changed = true;
+    const nextDir: RelationshipDirection =
+      rel.direction === 'backward'
+        ? 'forward'
+        : rel.direction === 'both' || rel.direction === 'none'
+          ? rel.direction
+          : 'forward';
+    return {
+      ...rel,
+      fromId: rel.toId,
+      toId: rel.fromId,
+      direction: nextDir,
+      ...(rel.curveOffset ? { curveOffset: -rel.curveOffset } : {}),
+    };
+  });
+  return changed ? next : relationships;
+}
+
+export function deleteRelationship(
+  relationships: NodeRelationship[] | undefined,
+  id: string,
+): NodeRelationship[] | undefined {
+  if (!Array.isArray(relationships) || relationships.length === 0) return relationships;
+  const next = relationships.filter((rel) => rel.id !== id);
+  if (next.length === relationships.length) return relationships;
+  return next.length > 0 ? next : undefined;
+}
+
+/**
+ * Removes relationships whose endpoints no longer exist in `root`, optionally
+ * remapping promoted symlink IDs first so links survive canonical deletion.
+ */
+export function pruneRelationships(
+  relationships: NodeRelationship[] | undefined,
+  root: MindNode,
+  remapIds?: Map<string, string>,
+): NodeRelationship[] | undefined {
+  if (!Array.isArray(relationships) || relationships.length === 0) return undefined;
+  const index = buildNodeIndex(root);
+  let changed = false;
+  const out: NodeRelationship[] = [];
+
+  for (const rel of relationships) {
+    const nextFrom = remapIds?.get(rel.fromId) ?? rel.fromId;
+    const nextTo = remapIds?.get(rel.toId) ?? rel.toId;
+    if (nextFrom !== rel.fromId || nextTo !== rel.toId) {
+      changed = true;
+    }
+    if (!nextFrom || !nextTo || nextFrom === nextTo || !index.has(nextFrom) || !index.has(nextTo)) {
+      changed = true;
+      continue;
+    }
+    out.push(
+      nextFrom === rel.fromId && nextTo === rel.toId
+        ? rel
+        : { ...rel, fromId: nextFrom, toId: nextTo },
+    );
+  }
+
+  if (!changed) return relationships;
+  return out.length > 0 ? out : undefined;
+}
+
+export function findRelationshipsForNode(
+  relationships: NodeRelationship[] | undefined,
+  nodeId: string,
+): NodeRelationship[] {
+  if (!Array.isArray(relationships) || relationships.length === 0) return [];
+  const leafId = getInstanceLeafNodeId(nodeId);
+  return relationships.filter((r) => r.fromId === leafId || r.toId === leafId);
+}
+
 

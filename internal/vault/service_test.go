@@ -1553,4 +1553,117 @@ func TestVaultAttachmentsLifecyclePreviewAndContainment(t *testing.T) {
 	}
 }
 
+func TestRelationshipsAndStyleNormalisation(t *testing.T) {
+	svc := newTestService(t)
+	vaultDir := filepath.Join(t.TempDir(), "RelVault")
+	v, err := svc.AddVault(vaultDir, "RelVault", true, false)
+	if err != nil {
+		t.Fatalf("AddVault: %v", err)
+	}
+
+	created, err := svc.CreateMap(v.ID, "", "Architecture", nil)
+	if err != nil {
+		t.Fatalf("CreateMap: %v", err)
+	}
+	if created.Map.Settings.RelationshipStyle != "ghost" {
+		t.Fatalf("expected default RelationshipStyle=ghost, got %q", created.Map.Settings.RelationshipStyle)
+	}
+
+	// Build Integrations -> terraform & Language SDK -> golang
+	created.Map.Root.Children = []*model.Node{
+		{
+			ID:   "n_integrations",
+			Text: "Integrations",
+			Children: []*model.Node{
+				{ID: "n_terraform", Text: "terraform"},
+				{
+					ID:   "n_langsdk",
+					Text: "Language SDK",
+					Children: []*model.Node{
+						{ID: "n_golang", Text: "golang"},
+					},
+				},
+			},
+		},
+	}
+
+	// Verify all 4 relationship styles round-trip cleanly and invalid styles fall back to ghost.
+	for _, style := range []string{"ghost", "spotlight", "corridor", "chips"} {
+		created.Map.Settings.RelationshipStyle = style
+		saved, serr := svc.SaveMap(v.ID, created.Path, created.Map)
+		if serr != nil {
+			t.Fatalf("SaveMap(%s): %v", style, serr)
+		}
+		if saved.Settings.RelationshipStyle != style {
+			t.Fatalf("expected saved style %q, got %q", style, saved.Settings.RelationshipStyle)
+		}
+	}
+
+	created.Map.Settings.RelationshipStyle = "invalid-style"
+	created.Map.Relationships = []model.NodeRelationship{
+		{
+			ID:          "rel_1",
+			FromID:      "n_terraform",
+			ToID:        "n_golang",
+			Label:       "  uses\x07 SDK  ",
+			Direction:   "forward",
+			Color:       "#f472b6",
+			CurveOffset: 42.26,
+		},
+		// Duplicate ID + invalid colour + invalid direction + out-of-range curve offset
+		{
+			ID:          "rel_1",
+			FromID:      "n_golang",
+			ToID:        "n_terraform",
+			Label:       "powers",
+			Direction:   "sideways",
+			Color:       "javascript:alert(1)",
+			CurveOffset: 9999,
+		},
+		// Self-loop should be stripped
+		{
+			ID:     "rel_self",
+			FromID: "n_golang",
+			ToID:   "n_golang",
+			Label:  "self",
+		},
+		// Dangling target node should be stripped
+		{
+			ID:     "rel_missing",
+			FromID: "n_terraform",
+			ToID:   "n_does_not_exist",
+			Label:  "dangling",
+		},
+	}
+
+	if _, err := svc.SaveMap(v.ID, created.Path, created.Map); err != nil {
+		t.Fatalf("SaveMap with relationships: %v", err)
+	}
+	reloaded, err := svc.ReadMap(v.ID, created.Path)
+	if err != nil {
+		t.Fatalf("ReadMap: %v", err)
+	}
+
+	if reloaded.Map.Settings.RelationshipStyle != "ghost" {
+		t.Fatalf("expected invalid style to fall back to ghost, got %q", reloaded.Map.Settings.RelationshipStyle)
+	}
+	if len(reloaded.Map.Relationships) != 2 {
+		t.Fatalf("expected 2 valid relationships after sanitisation, got %d (%+v)", len(reloaded.Map.Relationships), reloaded.Map.Relationships)
+	}
+
+	r0 := reloaded.Map.Relationships[0]
+	if r0.ID != "rel_1" || r0.FromID != "n_terraform" || r0.ToID != "n_golang" || r0.Label != "uses SDK" || r0.Direction != "forward" || r0.Color != "#f472b6" || r0.CurveOffset != 42.3 {
+		t.Fatalf("unexpected first relationship: %+v", r0)
+	}
+
+	r1 := reloaded.Map.Relationships[1]
+	if r1.ID == "" || r1.ID == "rel_1" {
+		t.Fatalf("expected duplicate relationship ID to be reassigned, got %q", r1.ID)
+	}
+	if r1.Direction != "forward" || r1.Color != "" || r1.CurveOffset != maxRelationshipCurveOffset {
+		t.Fatalf("expected sanitised direction/color/curveOffset on second relationship, got %+v", r1)
+	}
+}
+
+
 

@@ -9,6 +9,7 @@ export type {
     Node,
     NodeAttachment,
     NodeLink,
+    NodeRelationship,
     OpenMapResponse,
     TreeEntry,
     UpdateStatus,
