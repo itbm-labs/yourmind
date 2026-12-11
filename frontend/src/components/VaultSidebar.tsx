@@ -5,14 +5,17 @@ import {
   ChevronRight,
   Copy,
   FilePlus,
+  FileText,
   Folder,
   FolderOpen,
   FolderPlus,
   GitBranch,
+  Globe,
   HardDrive,
   Link2,
   ListTree,
   MoreHorizontal,
+  Paperclip,
   Pencil,
   RefreshCw,
   Search,
@@ -20,13 +23,14 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import type { MindMap, MindNode, TreeEntry, VaultInfo } from '../types/mindmap';
+import type { MindMap, MindNode, NodeDetailSection, TreeEntry, VaultInfo } from '../types/mindmap';
 import { getActivePalette } from '../state/themes';
 import {
   LINK_INSTANCE_SEP,
   buildNodeIndex,
   countNodes,
   getLinkedSourceIds,
+  getNodeDetailsSummary,
 } from '../state/treeOps';
 
 interface VaultSidebarProps {
@@ -57,6 +61,7 @@ interface VaultSidebarProps {
   onDoubleClickNode: (id: string) => void;
   onToggleNodeCollapse: (id: string) => void;
   onOutlineNodeContextMenu?: (e: React.MouseEvent, instanceId: string) => void;
+  onOpenNodeDetails?: (instanceId: string, section?: NodeDetailSection) => void;
 }
 
 const YOURMIND_DRAG_MIME = 'application/x-yourmind-entry';
@@ -116,6 +121,7 @@ export const VaultSidebar: React.FC<VaultSidebarProps> = ({
   onDoubleClickNode,
   onToggleNodeCollapse,
   onOutlineNodeContextMenu,
+  onOpenNodeDetails,
 }) => {
   const [vaultDropdownOpen, setVaultDropdownOpen] = useState(false);
   const [filterQuery, setFilterQuery] = useState('');
@@ -626,6 +632,8 @@ export const VaultSidebar: React.FC<VaultSidebarProps> = ({
     const nextActive = new Set(activeCanonical);
     nextActive.add(canonical.id);
 
+    const details = getNodeDetailsSummary(canonical);
+
     return (
       <React.Fragment key={instanceId}>
         <div
@@ -660,6 +668,49 @@ export const VaultSidebar: React.FC<VaultSidebarProps> = ({
           <span className="tree-label" style={{ fontWeight: depth === 0 ? 600 : undefined }}>
             {canonical.text.trim() || 'Untitled idea'}
           </span>
+          {details.hasAny && (
+            <span className="outline-detail-icons">
+              {details.hasNote && (
+                <button
+                  type="button"
+                  className="outline-detail-btn"
+                  title={details.noteSnippet ? `Note: ${details.noteSnippet}` : 'View Markdown note'}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onOpenNodeDetails?.(instanceId, 'note');
+                  }}
+                >
+                  <FileText size={11} />
+                </button>
+              )}
+              {details.linkCount > 0 && (
+                <button
+                  type="button"
+                  className="outline-detail-btn"
+                  title={`${details.linkCount} ${details.linkCount === 1 ? 'link' : 'links'} attached`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onOpenNodeDetails?.(instanceId, 'links');
+                  }}
+                >
+                  <Globe size={11} />
+                </button>
+              )}
+              {details.attachmentCount > 0 && (
+                <button
+                  type="button"
+                  className="outline-detail-btn"
+                  title={`${details.attachmentCount} ${details.attachmentCount === 1 ? 'file' : 'files'} attached`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onOpenNodeDetails?.(instanceId, 'attachments');
+                  }}
+                >
+                  <Paperclip size={11} />
+                </button>
+              )}
+            </span>
+          )}
           {(isAlias || isSource) && (
             <span className="outline-link-chip" title={isAlias ? 'Linked copy' : 'Linked source'}>
               <Link2 size={9.5} />

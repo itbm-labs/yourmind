@@ -11,6 +11,8 @@ import {
   LINK_INSTANCE_SEP,
   buildNodeIndex,
   countExpandedDescendants,
+  getNodeDetailsSummary,
+  type NodeDetailsSummary,
 } from './treeOps';
 
 const MAX_LAYOUT_DEPTH = 256;
@@ -38,6 +40,8 @@ export interface PositionedNode {
   linkRole: NodeLinkRole;
   linkGroupId: string | null;
   linkCount: number;
+  details: NodeDetailsSummary;
+  detailClusterWidth: number;
   collapsed: boolean;
   parentId: string | null;
   depth: number;
@@ -103,6 +107,26 @@ function resolveShape(node: MindNode, depth: number): Exclude<NodeShape, 'auto'>
   return 'round';
 }
 
+function estimateDetailClusterWidth(details: NodeDetailsSummary): number {
+  if (!details.hasAny) return 0;
+  let items = 0;
+  let width = 8; // subtle spacing between label and icon cluster
+  if (details.hasNote) {
+    width += 20;
+    items++;
+  }
+  if (details.linkCount > 0) {
+    width += details.linkCount > 1 ? 30 : 20;
+    items++;
+  }
+  if (details.attachmentCount > 0) {
+    width += details.attachmentCount > 1 ? 30 : 20;
+    items++;
+  }
+  if (items > 1) width += (items - 1) * 3;
+  return width;
+}
+
 interface MeasuredBox {
   w: number;
   h: number;
@@ -110,6 +134,7 @@ interface MeasuredBox {
   fontSize: number;
   fontWeight: number;
   resolvedShape: Exclude<NodeShape, 'auto'>;
+  detailClusterWidth: number;
 }
 
 /**
@@ -150,6 +175,7 @@ function measureNodeBox(
   depth: number,
   font: FontFamily,
   hasLinkBadge = false,
+  details?: NodeDetailsSummary,
 ): MeasuredBox {
   const fontSize = depth === 0 ? 18 : depth === 1 ? 14.5 : 13.5;
   const fontWeight = depth === 0 ? 700 : depth === 1 ? 600 : 500;
@@ -159,6 +185,7 @@ function measureNodeBox(
   const maxTextW = depth === 0 ? 250 : 220;
   const minW = depth === 0 ? 128 : depth === 1 ? 82 : 66;
   const resolvedShape = resolveShape(node, depth);
+  const detailClusterWidth = details ? estimateDetailClusterWidth(details) : 0;
 
   const safeText = typeof node.text === 'string' ? node.text : '';
   const rawText = safeText.trim().length > 0 ? safeText : 'New idea';
@@ -218,10 +245,13 @@ function measureNodeBox(
     maxLineW = Math.max(maxLineW, measureText(line));
   }
 
-  const w = Math.max(minW, Math.ceil(Math.min(maxTextW + 14, maxLineW) + padX * 2));
+  const w = Math.max(
+    minW,
+    Math.ceil(Math.min(maxTextW + 14, maxLineW) + padX * 2 + detailClusterWidth),
+  );
   const h = Math.max(depth === 0 ? 50 : depth === 1 ? 38 : 34, lines.length * lineHeight + padY * 2);
 
-  return { w, h, lines, fontSize, fontWeight, resolvedShape };
+  return { w, h, lines, fontSize, fontWeight, resolvedShape, detailClusterWidth };
 }
 
 interface InternalNode {
@@ -232,6 +262,7 @@ interface InternalNode {
   linkRole: NodeLinkRole;
   linkGroupId: string | null;
   linkCount: number;
+  details: NodeDetailsSummary;
   collapsed: boolean;
   parentId: string | null;
   depth: number;
@@ -400,6 +431,7 @@ function buildInternalTree(
     const hiddenCount = isCollapsed
       ? countExpandedDescendants(canonicalNode, nodeIndex, canonicalAncestors)
       : 0;
+    const details = getNodeDetailsSummary(displayNode);
 
     return {
       node: displayNode,
@@ -409,6 +441,7 @@ function buildInternalTree(
       linkRole,
       linkGroupId,
       linkCount,
+      details,
       collapsed: isCollapsed,
       parentId,
       depth,
@@ -419,6 +452,7 @@ function buildInternalTree(
         depth,
         settings?.font ?? 'inter',
         linkRole === 'alias' || linkRole === 'source',
+        details,
       ),
       children,
       hiddenCount,
@@ -872,6 +906,8 @@ export function computeLayout(
       linkRole: n.linkRole,
       linkGroupId: n.linkGroupId,
       linkCount: n.linkCount,
+      details: n.details,
+      detailClusterWidth: n.box.detailClusterWidth,
       collapsed: n.collapsed,
       parentId: n.parentId,
       depth: n.depth,

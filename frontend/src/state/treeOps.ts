@@ -1,4 +1,4 @@
-import type { LayoutType, MindNode } from '../types/mindmap';
+import type { LayoutType, MindNode, NodeAttachment, NodeLink } from '../types/mindmap';
 
 const MAX_TREE_DEPTH = 256;
 const MAX_SEARCH_NODES = 25_000;
@@ -42,6 +42,80 @@ export function generateNodeId(): string {
     return 'n_' + Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
   }
   return `n_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+export function generateDetailId(prefix: 'lnk' | 'att'): string {
+  const c = typeof globalThis !== 'undefined' ? globalThis.crypto : undefined;
+  if (c && typeof c.randomUUID === 'function') {
+    return `${prefix}_${c.randomUUID().slice(0, 12)}`;
+  }
+  if (c && typeof c.getRandomValues === 'function') {
+    const bytes = new Uint8Array(6);
+    c.getRandomValues(bytes);
+    return `${prefix}_` + Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  }
+  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function cloneLinks(links?: NodeLink[], freshIds = false): NodeLink[] | undefined {
+  if (!Array.isArray(links) || links.length === 0) return undefined;
+  return links.map((l) => ({
+    ...l,
+    id: freshIds ? generateDetailId('lnk') : l.id,
+  }));
+}
+
+function cloneAttachments(
+  attachments?: NodeAttachment[],
+  freshIds = false,
+): NodeAttachment[] | undefined {
+  if (!Array.isArray(attachments) || attachments.length === 0) return undefined;
+  return attachments.map((a) => ({
+    ...a,
+    id: freshIds ? generateDetailId('att') : a.id,
+  }));
+}
+
+export interface NodeDetailsSummary {
+  hasNote: boolean;
+  linkCount: number;
+  attachmentCount: number;
+  hasAny: boolean;
+  noteSnippet: string;
+}
+
+export function extractMarkdownSnippet(markdown: string | undefined, maxLen = 90): string {
+  if (!markdown || typeof markdown !== 'string') return '';
+  const stripped = markdown
+    .replace(/```[\s\S]*?```/g, ' [code] ')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/!\[([^\]]*)\]\([^)]+\)/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/^[ \t]{0,3}#{1,6}\s+/gm, '')
+    .replace(/^[ \t]*[-*+]\s+\[[ xX]\]\s+/gm, '')
+    .replace(/^[ \t]*([-*+]|\d+\.)\s+/gm, '')
+    .replace(/^[ \t]*>\s?/gm, '')
+    .replace(/(\*\*|__|~~|\*|_)/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!stripped) return '';
+  return stripped.length > maxLen ? `${stripped.slice(0, maxLen - 1)}…` : stripped;
+}
+
+export function getNodeDetailsSummary(node: MindNode | null | undefined): NodeDetailsSummary {
+  if (!node) {
+    return { hasNote: false, linkCount: 0, attachmentCount: 0, hasAny: false, noteSnippet: '' };
+  }
+  const hasNote = typeof node.note === 'string' && node.note.trim().length > 0;
+  const linkCount = Array.isArray(node.links) ? node.links.length : 0;
+  const attachmentCount = Array.isArray(node.attachments) ? node.attachments.length : 0;
+  return {
+    hasNote,
+    linkCount,
+    attachmentCount,
+    hasAny: hasNote || linkCount > 0 || attachmentCount > 0,
+    noteSnippet: hasNote ? extractMarkdownSnippet(node.note) : '',
+  };
 }
 
 // --- Instance ID & Linked-Node Helpers ---
@@ -307,6 +381,9 @@ export function sanitiseLinksInTree(root: MindNode): MindNode {
     if (canReach(target.id, n.id, new Set())) continue;
     n.linkTo = target.id;
     n.text = target.text;
+    delete n.note;
+    delete n.links;
+    delete n.attachments;
     n.children = [];
   }
 
@@ -318,8 +395,15 @@ export function sanitiseLinksInTree(root: MindNode): MindNode {
 export function cloneNode(node: MindNode): MindNode {
   const ancestors = new Set<MindNode>();
   const walk = (n: MindNode, depth: number): MindNode => {
+    const links = cloneLinks(n.links);
+    const attachments = cloneAttachments(n.attachments);
     if (depth >= MAX_TREE_DEPTH || ancestors.has(n)) {
-      return { ...n, children: [] };
+      const leaf: MindNode = { ...n, children: [] };
+      if (links) leaf.links = links;
+      else delete leaf.links;
+      if (attachments) leaf.attachments = attachments;
+      else delete leaf.attachments;
+      return leaf;
     }
     ancestors.add(n);
     const children: MindNode[] = [];
@@ -328,10 +412,15 @@ export function cloneNode(node: MindNode): MindNode {
       children.push(walk(child, depth + 1));
     }
     ancestors.delete(n);
-    return {
+    const out: MindNode = {
       ...n,
       children,
     };
+    if (links) out.links = links;
+    else delete out.links;
+    if (attachments) out.attachments = attachments;
+    else delete out.attachments;
+    return out;
   };
   return walk(node, 0);
 }
@@ -369,11 +458,21 @@ export function cloneNodeWithFreshIds(node: MindNode, existingRoot?: MindNode): 
         linkTo = undefined;
       }
     }
+    const links = linkTo ? undefined : cloneLinks(n.links, true);
+    const attachments = linkTo ? undefined : cloneAttachments(n.attachments, true);
 
     if (depth >= MAX_TREE_DEPTH || ancestors.has(n)) {
       const leaf: MindNode = { ...n, id: newId, children: [] };
-      if (linkTo) leaf.linkTo = linkTo;
-      else delete leaf.linkTo;
+      if (linkTo) {
+        leaf.linkTo = linkTo;
+        delete leaf.note;
+      } else {
+        delete leaf.linkTo;
+      }
+      if (links) leaf.links = links;
+      else delete leaf.links;
+      if (attachments) leaf.attachments = attachments;
+      else delete leaf.attachments;
       return leaf;
     }
 
@@ -390,8 +489,16 @@ export function cloneNodeWithFreshIds(node: MindNode, existingRoot?: MindNode): 
       id: newId,
       children,
     };
-    if (linkTo) out.linkTo = linkTo;
-    else delete out.linkTo;
+    if (linkTo) {
+      out.linkTo = linkTo;
+      delete out.note;
+    } else {
+      delete out.linkTo;
+    }
+    if (links) out.links = links;
+    else delete out.links;
+    if (attachments) out.attachments = attachments;
+    else delete out.attachments;
     return out;
   };
   return walk(node, 0);
@@ -409,7 +516,14 @@ export function snapshotSubtreeForCopy(root: MindNode, instanceOrNodeId: string)
 
   const walk = (n: MindNode, depth: number): MindNode => {
     if (depth >= MAX_TREE_DEPTH) {
-      const leaf: MindNode = { ...n, children: [] };
+      const leaf: MindNode = {
+        ...n,
+        links: cloneLinks(n.links),
+        attachments: cloneAttachments(n.attachments),
+        children: [],
+      };
+      if (!leaf.links) delete leaf.links;
+      if (!leaf.attachments) delete leaf.attachments;
       delete leaf.linkTo;
       return leaf;
     }
@@ -418,23 +532,37 @@ export function snapshotSubtreeForCopy(root: MindNode, instanceOrNodeId: string)
       if (!target || active.has(target.id)) {
         const leaf: MindNode = { ...n, children: [] };
         delete leaf.linkTo;
+        delete leaf.note;
+        delete leaf.links;
+        delete leaf.attachments;
         return leaf;
       }
       // Keep linkTo when copying a descendant link inside a larger branch,
       // while preserving its cached text label.
-      return {
+      const aliasCopy: MindNode = {
         ...n,
         text: target.text,
         children: [],
       };
+      delete aliasCopy.note;
+      delete aliasCopy.links;
+      delete aliasCopy.attachments;
+      return aliasCopy;
     }
     active.add(n.id);
     const children = safeChildren(n).map((c) => walk(c, depth + 1));
     active.delete(n.id);
-    return {
+    const out: MindNode = {
       ...n,
       children,
     };
+    const links = cloneLinks(n.links);
+    const attachments = cloneAttachments(n.attachments);
+    if (links) out.links = links;
+    else delete out.links;
+    if (attachments) out.attachments = attachments;
+    else delete out.attachments;
+    return out;
   };
 
   return walk(canonical, 0);
@@ -855,6 +983,14 @@ export function deleteNode(
         shape: node.shape || promotedFrom.shape,
         children: adoptedChildren,
       };
+      if (promotedFrom.note) promoted.note = promotedFrom.note;
+      else delete promoted.note;
+      const promotedLinks = cloneLinks(promotedFrom.links);
+      if (promotedLinks) promoted.links = promotedLinks;
+      else delete promoted.links;
+      const promotedAtts = cloneAttachments(promotedFrom.attachments);
+      if (promotedAtts) promoted.attachments = promotedAtts;
+      else delete promoted.attachments;
       delete promoted.linkTo;
       current = promoted;
     } else if (retargets.has(node.id)) {
@@ -1331,6 +1467,14 @@ export function unlinkNode(root: MindNode, aliasInstanceOrNodeId: string): MindN
         shape: node.shape || canonical.shape,
         children: independentChildren,
       };
+      if (canonical.note) next.note = canonical.note;
+      else delete next.note;
+      const clonedLinks = cloneLinks(canonical.links, true);
+      if (clonedLinks) next.links = clonedLinks;
+      else delete next.links;
+      const clonedAtts = cloneAttachments(canonical.attachments, true);
+      if (clonedAtts) next.attachments = clonedAtts;
+      else delete next.attachments;
       delete next.linkTo;
       return next;
     }
@@ -1458,8 +1602,8 @@ export function setAllCollapsed(root: MindNode, collapsed: boolean): MindNode {
 }
 
 /**
- * Searches all nodes (including expanded linked occurrences) and returns
- * canvas-compatible instance IDs for every match.
+ * Searches all nodes (including expanded linked occurrences, notes, links, and attachment names)
+ * and returns canvas-compatible instance IDs for every match.
  */
 export function searchNodes(root: MindNode, query: string): string[] {
   const q = query.trim().toLowerCase();
@@ -1467,6 +1611,32 @@ export function searchNodes(root: MindNode, query: string): string[] {
   const index = buildNodeIndex(root);
   const hits: string[] = [];
   let visitedCount = 0;
+
+  const matchesNodeDetails = (canonical: MindNode): boolean => {
+    const text = typeof canonical.text === 'string' ? canonical.text : '';
+    if (text.toLowerCase().includes(q)) return true;
+    if (typeof canonical.note === 'string' && canonical.note.toLowerCase().includes(q)) {
+      return true;
+    }
+    if (Array.isArray(canonical.links)) {
+      for (const l of canonical.links) {
+        if (
+          (typeof l.title === 'string' && l.title.toLowerCase().includes(q)) ||
+          (typeof l.url === 'string' && l.url.toLowerCase().includes(q))
+        ) {
+          return true;
+        }
+      }
+    }
+    if (Array.isArray(canonical.attachments)) {
+      for (const a of canonical.attachments) {
+        if (typeof a.name === 'string' && a.name.toLowerCase().includes(q)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  };
 
   const walk = (
     node: MindNode,
@@ -1481,8 +1651,7 @@ export function searchNodes(root: MindNode, query: string): string[] {
     visitedCount++;
     const isAlias = Boolean(node.linkTo && index.has(node.linkTo));
     const canonical = isAlias ? index.get(node.linkTo!)! : node;
-    const text = typeof canonical.text === 'string' ? canonical.text : '';
-    if (text.toLowerCase().includes(q)) {
+    if (matchesNodeDetails(canonical)) {
       hits.push(instanceId);
     }
     if (activeCanonical.has(canonical.id)) return;
@@ -1554,3 +1723,22 @@ export function expandPathToNode(root: MindNode, targetInstanceId: string): Mind
   };
   return walk(root, 0);
 }
+
+/**
+ * Toggles a GFM task-list checkbox (`- [ ]` <-> `- [x]`) on the specified 0-based line
+ * of a Markdown string, returning the updated Markdown.
+ */
+export function toggleMarkdownTaskLine(markdown: string, lineIndex: number): string {
+  const lines = markdown.split(/\r?\n/);
+  if (lineIndex < 0 || lineIndex >= lines.length) return markdown;
+  const line = lines[lineIndex];
+  const updated = line.replace(
+    /^(\s*(?:[-*+]|\d+[.)])\s+\[)([ xX])(\])/,
+    (_, prefix: string, mark: string, suffix: string) =>
+      `${prefix}${mark.toLowerCase() === 'x' ? ' ' : 'x'}${suffix}`,
+  );
+  if (updated === line) return markdown;
+  lines[lineIndex] = updated;
+  return lines.join('\n');
+}
+

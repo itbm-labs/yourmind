@@ -41,6 +41,7 @@ const GROUPS = [
       { label: 'Focus selected branch', keys: ['Ctrl', '.'] },
       { label: 'Toggle vault sidebar', keys: ['Ctrl', 'B'] },
       { label: 'Toggle outline panel', keys: ['Ctrl', 'Shift', 'O'] },
+      { label: 'Toggle node details (Markdown, links, files)', keys: ['Ctrl', 'Return'] },
       { label: 'Toggle style inspector', keys: ['Ctrl', 'I'] },
     ],
   },

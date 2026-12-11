@@ -6,8 +6,10 @@ import type {
 } from '../../bindings/github.com/itbm-labs/yourmind/internal/model/models';
 import type {
   AppState,
+  AttachmentPreview,
   ColorMode,
   MindMap,
+  NodeAttachment,
   OpenMapResponse,
   TreeEntry,
   UpdateState,
@@ -130,6 +132,38 @@ export const backend = {
 
   openReleaseUrl(rawUrl: string): Promise<void> {
     return invoke(() => AppBinding.OpenReleaseURL(rawUrl));
+  },
+
+  openExternalUrl(rawUrl: string): Promise<void> {
+    return invoke(() => AppBinding.OpenExternalURL(rawUrl));
+  },
+
+  async pickAndAttachFiles(vaultID: string): Promise<NodeAttachment[]> {
+    return ((await invoke(() => AppBinding.PickAndAttachFiles(vaultID))) ?? []) as NodeAttachment[];
+  },
+
+  async attachFileBytes(
+    vaultID: string,
+    fileName: string,
+    dataBase64: string,
+  ): Promise<NodeAttachment> {
+    return (await invoke(() =>
+      AppBinding.AttachFileBytes(vaultID, fileName, dataBase64),
+    )) as NodeAttachment;
+  },
+
+  async readAttachmentPreview(vaultID: string, relPath: string): Promise<AttachmentPreview> {
+    return (await invoke(() =>
+      AppBinding.ReadAttachmentPreview(vaultID, relPath),
+    )) as AttachmentPreview;
+  },
+
+  openAttachment(vaultID: string, relPath: string): Promise<void> {
+    return invoke(() => AppBinding.OpenAttachment(vaultID, relPath));
+  },
+
+  revealAttachment(vaultID: string, relPath: string): Promise<void> {
+    return invoke(() => AppBinding.RevealAttachment(vaultID, relPath));
   },
 
   onUpdateStatus(listener: (status: UpdateStatus) => void): () => void {

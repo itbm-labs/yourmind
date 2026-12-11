@@ -161,16 +161,49 @@ function buildStandaloneSvgWithMetrics(
       const textFill = isFilled ? getContrastTextColor(safeColor) : cardText;
       const lineHeight = Math.round(n.fontSize * 1.38);
       const startY = n.cy - ((n.lines.length - 1) * lineHeight) / 2;
+      const textCenterX = n.details.hasAny ? n.cx - n.detailClusterWidth * 0.42 : n.cx;
 
       const textLines = n.lines
         .map(
           (line, idx) =>
-            `<tspan x="${escapeNum(n.cx)}" y="${escapeNum(startY + idx * lineHeight)}" dominant-baseline="central">${escapeXml(line)}</tspan>`,
+            `<tspan x="${escapeNum(textCenterX)}" y="${escapeNum(startY + idx * lineHeight)}" dominant-baseline="central">${escapeXml(line)}</tspan>`,
         )
         .join('');
 
       const textEl = `<text text-anchor="middle" fill="${escapeXml(textFill)}" font-family="${escapedFontCss}" font-size="${escapeNum(n.fontSize)}" font-weight="${escapeNum(n.fontWeight)}">${textLines}</text>`;
-      return `<g>${shapeEl}${textEl}</g>`;
+
+      let detailSvg = '';
+      if (n.details.hasAny) {
+        const iconColor = isFilled ? textFill : safeColor;
+        const glyphs: string[] = [];
+        let cursorX = n.x + n.w - (n.depth === 0 ? 18 : n.depth === 1 ? 14 : 11);
+        const iconY = n.cy;
+        if (n.details.attachmentCount > 0) {
+          cursorX -= 6;
+          glyphs.push(
+            `<circle cx="${escapeNum(cursorX)}" cy="${escapeNum(iconY)}" r="3.2" fill="${escapeXml(iconColor)}" opacity="0.72" />`,
+          );
+          cursorX -= 7;
+        }
+        if (n.details.linkCount > 0) {
+          cursorX -= 6;
+          glyphs.push(
+            `<circle cx="${escapeNum(cursorX)}" cy="${escapeNum(iconY)}" r="3.2" fill="none" stroke="${escapeXml(iconColor)}" stroke-width="1.35" opacity="0.78" />`,
+          );
+          cursorX -= 7;
+        }
+        if (n.details.hasNote) {
+          cursorX -= 8;
+          glyphs.push(
+            `<rect x="${escapeNum(cursorX)}" y="${escapeNum(iconY - 4)}" width="8" height="8" rx="1.5" fill="none" stroke="${escapeXml(iconColor)}" stroke-width="1.25" opacity="0.78" />` +
+              `<line x1="${escapeNum(cursorX + 2)}" y1="${escapeNum(iconY - 1.2)}" x2="${escapeNum(cursorX + 6)}" y2="${escapeNum(iconY - 1.2)}" stroke="${escapeXml(iconColor)}" stroke-width="1.1" opacity="0.78" />` +
+              `<line x1="${escapeNum(cursorX + 2)}" y1="${escapeNum(iconY + 1.5)}" x2="${escapeNum(cursorX + 5)}" y2="${escapeNum(iconY + 1.5)}" stroke="${escapeXml(iconColor)}" stroke-width="1.1" opacity="0.78" />`,
+          );
+        }
+        detailSvg = glyphs.join('');
+      }
+
+      return `<g>${shapeEl}${textEl}${detailSvg}</g>`;
     })
     .join('\n    ');
 
@@ -319,6 +352,7 @@ export function exportAsMarkdown(map: MindMap): void {
     const rawText = typeof canonical.text === 'string' ? canonical.text : '';
     const baseLabel = rawText.replace(/\n+/g, ' ').trim() || 'Untitled';
     const label = isAlias ? `${baseLabel} (linked)` : baseLabel;
+    const detailIndent = depth >= 2 ? '  '.repeat(depth - 1) : '';
     if (depth === 0) {
       lines.push(`# ${label}`, '');
     } else if (depth === 1) {
@@ -327,6 +361,25 @@ export function exportAsMarkdown(map: MindMap): void {
       const indent = '  '.repeat(depth - 2);
       lines.push(`${indent}- ${label}`);
     }
+
+    if (typeof canonical.note === 'string' && canonical.note.trim().length > 0) {
+      for (const noteLine of canonical.note.trim().split(/\r?\n/)) {
+        lines.push(noteLine.trim().length > 0 ? `${detailIndent}> ${noteLine}` : `${detailIndent}>`);
+      }
+      if (depth <= 1) lines.push('');
+    }
+    if (Array.isArray(canonical.links) && canonical.links.length > 0) {
+      for (const link of canonical.links) {
+        const title = link.title?.trim() || link.url;
+        lines.push(`${detailIndent}- Link: [${title}](${link.url})`);
+      }
+    }
+    if (Array.isArray(canonical.attachments) && canonical.attachments.length > 0) {
+      for (const att of canonical.attachments) {
+        lines.push(`${detailIndent}- Attachment: \`${att.name}\` (\`${att.path}\`)`);
+      }
+    }
+
     if (!activeCanonical.has(canonical.id)) {
       activeCanonical.add(canonical.id);
       const children = Array.isArray(canonical.children) ? canonical.children : [];
@@ -476,6 +529,109 @@ function coerceNodeText(val: unknown): string {
   return '';
 }
 
+function hasAsciiControlChar(value: string, rejectWhitespace = false): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return true;
+    if (rejectWhitespace && /\s/.test(value[i])) return true;
+  }
+  return false;
+}
+
+export function isSafeExternalUrl(rawUrl: string): boolean {
+  const trimmed = rawUrl.trim();
+  if (!trimmed || trimmed.length > 4096) return false;
+  if (hasAsciiControlChar(trimmed, true)) return false;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.hostname.length > 0;
+    }
+    if (parsed.protocol === 'mailto:') {
+      return parsed.pathname.trim().length > 0;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function isSafeAttachmentRelPath(relPath: string): boolean {
+  const clean = relPath.trim().replace(/\\/g, '/');
+  if (!clean.startsWith('.yourmind/attachments/')) return false;
+  const fileName = clean.slice('.yourmind/attachments/'.length);
+  if (!fileName || fileName.includes('/') || fileName.startsWith('.')) return false;
+  if (fileName === '.' || fileName === '..' || fileName.toLowerCase().endsWith('.tmp')) return false;
+  if (fileName.length > 180 || hasAsciiControlChar(fileName)) return false;
+  return true;
+}
+
+function normaliseNodeLinks(raw: unknown): MindNode['links'] {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const out: NonNullable<MindNode['links']> = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (out.length >= 100) break;
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+    const rawUrl = typeof rec.url === 'string' ? rec.url.trim() : '';
+    if (!isSafeExternalUrl(rawUrl)) continue;
+    let id = typeof rec.id === 'string' ? stripAsciiControlChars(rec.id).trim() : '';
+    if (!id || seen.has(id)) {
+      id = `lnk_${generateNodeId().slice(2, 14)}`;
+    }
+    seen.add(id);
+    const title =
+      typeof rec.title === 'string'
+        ? stripAsciiControlChars(rec.title).trim().slice(0, 240)
+        : '';
+    out.push(title ? { id, url: rawUrl, title } : { id, url: rawUrl });
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+function normaliseNodeAttachments(raw: unknown): MindNode['attachments'] {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const out: NonNullable<MindNode['attachments']> = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (out.length >= 100) break;
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+    const rawPath = typeof rec.path === 'string' ? rec.path.trim().replace(/\\/g, '/') : '';
+    if (!isSafeAttachmentRelPath(rawPath)) continue;
+    let id = typeof rec.id === 'string' ? stripAsciiControlChars(rec.id).trim() : '';
+    if (!id || seen.has(id)) {
+      id = `att_${generateNodeId().slice(2, 14)}`;
+    }
+    seen.add(id);
+    const fallbackName = rawPath.slice(rawPath.lastIndexOf('/') + 1);
+    const name =
+      (typeof rec.name === 'string' ? stripAsciiControlChars(rec.name).trim() : '') || fallbackName;
+    const mimeType =
+      typeof rec.mimeType === 'string'
+        ? stripAsciiControlChars(rec.mimeType).trim().slice(0, 128)
+        : undefined;
+    const size =
+      typeof rec.size === 'number' && Number.isFinite(rec.size) && rec.size >= 0
+        ? Math.floor(rec.size)
+        : undefined;
+    const addedAt =
+      typeof rec.addedAt === 'string'
+        ? stripAsciiControlChars(rec.addedAt).trim().slice(0, 64)
+        : undefined;
+    out.push({
+      id,
+      name: name.slice(0, 180),
+      path: rawPath,
+      ...(mimeType ? { mimeType } : {}),
+      ...(size !== undefined ? { size } : {}),
+      ...(addedAt ? { addedAt } : {}),
+    });
+  }
+  return out.length > 0 ? out : undefined;
+}
+
 function normaliseSettings(raw: unknown): MapSettings {
   const src =
     raw && typeof raw === 'object' && !Array.isArray(raw)
@@ -573,6 +729,11 @@ export function normaliseMindMap(raw: unknown, fallbackTitle = 'Untitled map'): 
     seenIds.add(id);
 
     const text = coerceNodeText(rec.text);
+    const rawNote =
+      typeof rec.note === 'string' ? rec.note.split('\0').join('').replace(/\r\n/g, '\n') : '';
+    const note = rawNote.trim().length > 0 ? rawNote.slice(0, 200_000) : undefined;
+    const links = normaliseNodeLinks(rec.links);
+    const attachments = normaliseNodeAttachments(rec.attachments);
     const side = rec.side === 'left' || rec.side === 'right' ? rec.side : undefined;
     const color = sanitiseHexColor(rec.color);
     const shape =
@@ -597,6 +758,9 @@ export function normaliseMindMap(raw: unknown, fallbackTitle = 'Untitled map'): 
     return {
       id,
       text,
+      ...(note ? { note } : {}),
+      ...(links ? { links } : {}),
+      ...(attachments ? { attachments } : {}),
       ...(side ? { side } : {}),
       ...(color ? { color } : {}),
       ...(shape ? { shape } : {}),

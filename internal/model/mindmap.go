@@ -6,6 +6,11 @@ const MapFileSuffix = ".ymind.json"
 // CurrentSchemaVersion is written to all saved map files for forward compatibility.
 const CurrentSchemaVersion = 1
 
+// AttachmentsDirRel is the vault-relative directory where node file attachments are stored.
+// Keeping it dot-prefixed hides it from the Vault Explorer map tree whilst keeping files
+// portable inside the local vault folder.
+const AttachmentsDirRel = ".yourmind/attachments"
+
 // MindMap is the top-level document stored as a plain JSON file inside a vault folder.
 type MindMap struct {
 	Version   int         `json:"version"`
@@ -27,16 +32,46 @@ type MapSettings struct {
 	Background    string   `json:"background"`              // dots | grid | plain
 }
 
+// NodeLink represents an external URL (http, https, or mailto) attached to a mind map node.
+type NodeLink struct {
+	ID    string `json:"id"`
+	URL   string `json:"url"`
+	Title string `json:"title,omitempty"`
+}
+
+// NodeAttachment represents a local file stored inside the vault's attachments folder
+// and referenced by a mind map node.
+type NodeAttachment struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`               // original display filename
+	Path     string `json:"path"`               // vault-relative slash path inside .yourmind/attachments/
+	MimeType string `json:"mimeType,omitempty"` // detected MIME type
+	Size     int64  `json:"size,omitempty"`     // file size in bytes
+	AddedAt  string `json:"addedAt,omitempty"`  // RFC3339 timestamp
+}
+
+// AttachmentPreview describes whether a vault attachment exists on disk, along with its
+// metadata and an optional inline data URL for image thumbnails/lightbox previews.
+type AttachmentPreview struct {
+	Exists   bool   `json:"exists"`
+	MimeType string `json:"mimeType,omitempty"`
+	Size     int64  `json:"size,omitempty"`
+	DataURL  string `json:"dataUrl,omitempty"`
+}
+
 // Node represents a single idea node in a mind map tree.
 type Node struct {
-	ID        string  `json:"id"`
-	Text      string  `json:"text"`
-	Side      string  `json:"side,omitempty"`      // left | right (used by depth-1 branches in mindmap layout)
-	Color     string  `json:"color,omitempty"`     // custom hex colour override; empty inherits theme/parent
-	Shape     string  `json:"shape,omitempty"`     // auto | pill | round | box | text
-	Collapsed bool    `json:"collapsed,omitempty"` // hides descendants when true
-	LinkTo    string  `json:"linkTo,omitempty"`    // canonical node ID within the same map for linked (symlink) duplicates
-	Children  []*Node `json:"children,omitempty"`
+	ID          string           `json:"id"`
+	Text        string           `json:"text"`
+	Note        string           `json:"note,omitempty"`        // optional Markdown note attached to the node
+	Links       []NodeLink       `json:"links,omitempty"`       // optional external links attached to the node
+	Attachments []NodeAttachment `json:"attachments,omitempty"` // optional vault-stored file attachments
+	Side        string           `json:"side,omitempty"`        // left | right (used by depth-1 branches in mindmap layout)
+	Color       string           `json:"color,omitempty"`       // custom hex colour override; empty inherits theme/parent
+	Shape       string           `json:"shape,omitempty"`       // auto | pill | round | box | text
+	Collapsed   bool             `json:"collapsed,omitempty"`   // hides descendants when true
+	LinkTo      string           `json:"linkTo,omitempty"`      // canonical node ID within the same map for linked (symlink) duplicates
+	Children    []*Node          `json:"children,omitempty"`
 }
 
 // VaultInfo describes a registered local folder acting as an Obsidian-style vault.

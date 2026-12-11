@@ -34,9 +34,36 @@ export interface MapSettings {
   background: CanvasBackground;
 }
 
+export interface NodeLink {
+  id: string;
+  url: string;
+  title?: string;
+}
+
+export interface NodeAttachment {
+  id: string;
+  name: string;
+  path: string;
+  mimeType?: string;
+  size?: number;
+  addedAt?: string;
+}
+
+export interface AttachmentPreview {
+  exists: boolean;
+  mimeType?: string;
+  size?: number;
+  dataUrl?: string;
+}
+
+export type NodeDetailSection = 'note' | 'links' | 'attachments';
+
 export interface MindNode {
   id: string;
   text: string;
+  note?: string;
+  links?: NodeLink[];
+  attachments?: NodeAttachment[];
   side?: 'left' | 'right' | '';
   color?: string;
   shape?: NodeShape | '';
