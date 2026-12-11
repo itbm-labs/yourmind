@@ -4,12 +4,14 @@ import { backend } from './api/backend';
 import { BottomBar } from './components/BottomBar';
 import { Canvas, type CameraState } from './components/Canvas';
 import { CommandPalette } from './components/CommandPalette';
+import { ContextMenu, type ContextMenuState } from './components/ContextMenu';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ExportModal } from './components/ExportModal';
 import { Inspector } from './components/Inspector';
 import { Minimap } from './components/Minimap';
 import { ShortcutsModal } from './components/ShortcutsModal';
 import { TopBar } from './components/TopBar';
+import { UpdateModal } from './components/UpdateModal';
 import { VaultModal } from './components/VaultModal';
 import { VaultSidebar } from './components/VaultSidebar';
 import {
@@ -24,23 +26,47 @@ import {
   undoHistory,
   type HistoryState,
 } from './state/history';
-import { computeLayout, findSpatialNeighbor } from './state/layoutEngine';
 import {
+  computeLayout,
+  findSpatialNeighbor,
+  type NodeLinkRole,
+  type PositionedNode,
+} from './state/layoutEngine';
+import {
+  LINK_INSTANCE_SEP,
   addChildNode,
   addSiblingNode,
+  composeChildInstanceId,
   deleteNode,
   duplicateBranch,
   expandPathToNode,
+  findLinkedAliases,
   findNode,
   findParent,
+  getInstanceLeafNodeId,
+  getInstanceParentPrefix,
+  getInstanceSegments,
+  getLinkedPeerIds,
   indentNode,
   isDescendant,
+  isMirroredInstanceId,
+  nodeToMarkdownText,
   outdentNode,
+  parseClipboardTextToNodes,
+  pasteLinkedNodeAsChild,
+  pasteNodesAsChildren,
+  pasteSubtreeAsChild,
   reparentNode,
   reorderSibling,
+  resolveCanonicalNode,
+  resolveCanonicalNodeId,
   searchNodes,
+  setAllCollapsed,
+  snapshotSubtreeForCopy,
   toggleCollapseNode,
+  unlinkNode,
   updateNode,
+  wouldCreateLinkCycle,
 } from './state/treeOps';
 import type {
   AppState,
@@ -49,10 +75,12 @@ import type {
   MapSettings,
   MindMap,
   MindNode,
+  NodeClipboard,
   OpenMapResponse,
   SaveStatus,
   ThemeId,
   TreeEntry,
+  UpdateStatus,
 } from './types/mindmap';
 
 const MAX_IMPORT_FILE_BYTES = 10 * 1024 * 1024;
@@ -127,9 +155,26 @@ function settingsPatchHasChanges(current: MapSettings, patch: Partial<MapSetting
 
 function resolveEffectiveRootNode(map: MindMap, focusId: string | null): MindNode {
   if (focusId) {
-    return findNode(map.root, focusId) ?? map.root;
+    return resolveCanonicalNode(map.root, focusId) ?? map.root;
   }
   return map.root;
+}
+
+function isInstanceValidInRoot(root: MindNode, instanceId: string, effRoot: MindNode): boolean {
+  const segments = getInstanceSegments(instanceId);
+  if (segments.length === 0) return false;
+  for (const seg of segments) {
+    if (!findNode(root, seg)) return false;
+  }
+  if (effRoot.id !== root.id) {
+    return Boolean(findNode(effRoot, segments[0]));
+  }
+  return true;
+}
+
+function formatShortLabel(raw: string | undefined, maxLen = 28): string {
+  const clean = (raw || 'Idea').replace(/\s+/g, ' ').trim() || 'Idea';
+  return clean.length > maxLen ? `${clean.slice(0, maxLen - 1)}…` : clean;
 }
 
 export default function App() {
@@ -149,6 +194,14 @@ export default function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const [updateStatus, setUpdateStatus] = useState<UpdateStatus>({
+    state: 'idle',
+    currentVersion: '0.0.0-dev',
+    canAutoInstall: false,
+  });
+  const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+  const [clipboard, setClipboard] = useState<NodeClipboard | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
   // Canvas interaction state
@@ -176,6 +229,14 @@ export default function App() {
   const selectedIdRef = useRef<string>('root');
   const focusNodeIdRef = useRef<string | null>(null);
   const editingSessionRef = useRef<EditingSession | null>(null);
+  const updateStatusRef = useRef<UpdateStatus>(updateStatus);
+  const clipboardRef = useRef<NodeClipboard | null>(null);
+  const lastCopiedPlainTextRef = useRef<string>('');
+  const lastClipboardActionRef = useRef<{ type: 'copy' | 'cut' | 'paste'; at: number }>({
+    type: 'copy',
+    at: 0,
+  });
+  const openUpdatesHandlerRef = useRef<() => void>(() => {});
 
   // Save pipeline refs
   const saveTimerRef = useRef<number | null>(null);
@@ -207,8 +268,24 @@ export default function App() {
   }, []);
 
   const applyFocusNodeId = useCallback((id: string | null) => {
-    focusNodeIdRef.current = id;
-    setFocusNodeId(id);
+    const doc = historyRef.current?.present;
+    const resolved = id && doc ? resolveCanonicalNodeId(doc.root, id) : id;
+    focusNodeIdRef.current = resolved;
+    setFocusNodeId(resolved);
+    if (resolved && selectedIdRef.current !== resolved) {
+      selectedIdRef.current = resolved;
+      setSelectedId(resolved);
+    }
+  }, []);
+
+  const applyUpdateStatus = useCallback((next: UpdateStatus) => {
+    updateStatusRef.current = next;
+    setUpdateStatus(next);
+  }, []);
+
+  const applyClipboard = useCallback((next: NodeClipboard | null) => {
+    clipboardRef.current = next;
+    setClipboard(next);
   }, []);
 
   const clearEditingState = useCallback(() => {
@@ -386,6 +463,8 @@ export default function App() {
 
       const activeDoc = prevHist.present;
       const targetId = session.id;
+      const targetLeafId = getInstanceLeafNodeId(targetId);
+      const canonicalTargetId = resolveCanonicalNodeId(activeDoc.root, targetId);
       const trimmed = session.draft.trim();
       const cleaned = session.draft.replace(/^\s*\n+/, '').replace(/\s+$/, '');
       const effRoot = resolveEffectiveRootNode(activeDoc, focusNodeIdRef.current);
@@ -396,14 +475,22 @@ export default function App() {
         if (session.isNew) {
           if (session.baseHistory) {
             applyHistory(session.baseHistory);
-            const fallback = findNode(session.baseHistory.present.root, session.fallbackSelectionId)
+            const baseEff = resolveEffectiveRootNode(
+              session.baseHistory.present,
+              focusNodeIdRef.current,
+            );
+            const fallback = isInstanceValidInRoot(
+              session.baseHistory.present.root,
+              session.fallbackSelectionId,
+              baseEff,
+            )
               ? session.fallbackSelectionId
-              : session.baseHistory.present.root.id;
+              : baseEff.id;
             applySelectedId(fallback);
           } else {
             const { root, fallbackSelectionId } = deleteNode(
               activeDoc.root,
-              targetId,
+              targetLeafId,
               activeDoc.settings.layout,
             );
             applyHistory({ ...prevHist, present: { ...activeDoc, root } });
@@ -418,14 +505,22 @@ export default function App() {
       if (trimmed === '' && session.isNew) {
         if (session.baseHistory) {
           applyHistory(session.baseHistory);
-          const fallback = findNode(session.baseHistory.present.root, session.fallbackSelectionId)
+          const baseEff = resolveEffectiveRootNode(
+            session.baseHistory.present,
+            focusNodeIdRef.current,
+          );
+          const fallback = isInstanceValidInRoot(
+            session.baseHistory.present.root,
+            session.fallbackSelectionId,
+            baseEff,
+          )
             ? session.fallbackSelectionId
-            : session.baseHistory.present.root.id;
+            : baseEff.id;
           applySelectedId(fallback);
         } else {
           const { root, fallbackSelectionId } = deleteNode(
             activeDoc.root,
-            targetId,
+            targetLeafId,
             activeDoc.settings.layout,
           );
           applyHistory({ ...prevHist, present: { ...activeDoc, root } });
@@ -435,8 +530,8 @@ export default function App() {
         return;
       }
 
-      // Commit edited text (preserve existing text if cleared accidentally on an existing node)
-      const currentNode = findNode(activeDoc.root, targetId);
+      // Commit edited text to the canonical node (updateNode syncs cached alias labels too)
+      const currentNode = findNode(activeDoc.root, canonicalTargetId);
       if (!currentNode) {
         if (session.isNew && session.baseHistory) {
           applyHistory(session.baseHistory);
@@ -448,7 +543,7 @@ export default function App() {
       const finalText = trimmed === '' ? currentNode.text || 'Idea' : cleaned;
       const nextRoot =
         currentNode.text !== finalText
-          ? updateNode(activeDoc.root, targetId, { text: finalText })
+          ? updateNode(activeDoc.root, canonicalTargetId, { text: finalText })
           : activeDoc.root;
 
       let committedHist = prevHist;
@@ -471,27 +566,34 @@ export default function App() {
       }
 
       if (action === 'tab-child') {
-        const childRes = addChildNode(committedHist.present.root, targetId, '');
+        const childRes = addChildNode(committedHist.present.root, canonicalTargetId, '');
         if (!childRes.added || !childRes.newNodeId) {
           if (didMutate) applyHistory(committedHist);
           clearEditingState();
           return;
         }
-        const placeholderDoc: MindMap = { ...committedHist.present, root: childRes.root };
+        let nextChildRoot = childRes.root;
+        const leafNode = findNode(nextChildRoot, targetLeafId);
+        const parentIsAlias = Boolean(leafNode?.linkTo);
+        if (parentIsAlias && leafNode?.collapsed) {
+          nextChildRoot = updateNode(nextChildRoot, targetLeafId, { collapsed: false });
+        }
+        const newInstanceId = composeChildInstanceId(targetId, childRes.newNodeId, parentIsAlias);
+        const placeholderDoc: MindMap = { ...committedHist.present, root: nextChildRoot };
         applyHistory({
           past: committedHist.past,
           present: placeholderDoc,
           future: committedHist.future,
         });
         editingSessionRef.current = {
-          id: childRes.newNodeId,
+          id: newInstanceId,
           draft: '',
           isNew: true,
           baseHistory: committedHist,
           fallbackSelectionId: targetId,
         };
-        applySelectedId(childRes.newNodeId);
-        setEditingId(childRes.newNodeId);
+        applySelectedId(newInstanceId);
+        setEditingId(newInstanceId);
         setEditingDraft('');
         setEditingSelectAll(false);
         setIsNewEditingNode(true);
@@ -500,14 +602,14 @@ export default function App() {
 
       if (action === 'enter-sibling') {
         // On root boundary, pressing Return commits and finishes editing cleanly.
-        if (targetId === rootBoundary) {
+        if (targetId === rootBoundary || targetLeafId === rootBoundary) {
           if (didMutate) applyHistory(committedHist);
           clearEditingState();
           return;
         }
         const sibRes = addSiblingNode(
           committedHist.present.root,
-          targetId,
+          targetLeafId,
           'after',
           '',
           committedHist.present.settings.layout,
@@ -517,6 +619,9 @@ export default function App() {
           clearEditingState();
           return;
         }
+        const newInstanceId = isMirroredInstanceId(targetId)
+          ? composeChildInstanceId(getInstanceParentPrefix(targetId), sibRes.newNodeId, true)
+          : sibRes.newNodeId;
         const placeholderDoc: MindMap = { ...committedHist.present, root: sibRes.root };
         applyHistory({
           past: committedHist.past,
@@ -524,14 +629,14 @@ export default function App() {
           future: committedHist.future,
         });
         editingSessionRef.current = {
-          id: sibRes.newNodeId,
+          id: newInstanceId,
           draft: '',
           isNew: true,
           baseHistory: committedHist,
           fallbackSelectionId: targetId,
         };
-        applySelectedId(sibRes.newNodeId);
-        setEditingId(sibRes.newNodeId);
+        applySelectedId(newInstanceId);
+        setEditingId(newInstanceId);
         setEditingDraft('');
         setEditingSelectAll(false);
         setIsNewEditingNode(true);
@@ -587,13 +692,14 @@ export default function App() {
       if (session && curHist) {
         const trimmed = session.draft.trim();
         const cleaned = session.draft.replace(/^\s*\n+/, '').replace(/\s+$/, '');
-        const node = findNode(curHist.present.root, session.id);
+        const canonicalId = resolveCanonicalNodeId(curHist.present.root, session.id);
+        const node = findNode(curHist.present.root, canonicalId);
         if (node && trimmed !== '' && (session.isNew || node.text !== cleaned)) {
           unloadDoc = {
             ...curHist.present,
-            root: updateNode(curHist.present.root, session.id, { text: cleaned }),
+            root: updateNode(curHist.present.root, canonicalId, { text: cleaned }),
           };
-          unloadKey = `edit::${vaultId}::${mapPath}::${session.id}::${cleaned}`;
+          unloadKey = `edit::${vaultId}::${mapPath}::${canonicalId}::${cleaned}`;
           hasUnsaved = true;
         }
       }
@@ -662,7 +768,7 @@ export default function App() {
 
   const layoutResult = useMemo(() => {
     if (!activeMap || !effectiveRoot) return null;
-    return computeLayout(effectiveRoot, activeMap.settings, isDark);
+    return computeLayout(effectiveRoot, activeMap.settings, isDark, activeMap.root);
   }, [activeMap, effectiveRoot, isDark]);
 
   // Fit current map cleanly into available canvas area
@@ -750,6 +856,7 @@ export default function App() {
     applySelectedId('root');
     clearEditingState();
     applyFocusNodeId(null);
+    setContextMenu(null);
     setFindOpen(false);
     setFindQuery('');
     setFindIndex(0);
@@ -771,6 +878,7 @@ export default function App() {
       applySelectedId(normalised.root.id);
       clearEditingState();
       applyFocusNodeId(null);
+      setContextMenu(null);
       setFindOpen(false);
       setFindQuery('');
       setFindIndex(0);
@@ -891,27 +999,76 @@ export default function App() {
     [clearActiveMapState, openNormalisedMap, showToast],
   );
 
-  // Initial bootstrap
+  // Initial bootstrap + silent auto-update check on launch
   useEffect(() => {
     let cancelled = false;
+    let autoUpdateTimer: number | null = null;
+
     (async () => {
       try {
         const state = await backend.getState();
         if (cancelled) return;
         latestVaultIdRef.current = state.activeVaultId ?? '';
         setAppState(state);
+        applyUpdateStatus({
+          ...updateStatusRef.current,
+          currentVersion: state.appVersion || updateStatusRef.current.currentVersion,
+          skippedVersion: state.skippedVersion || updateStatusRef.current.skippedVersion,
+        });
+
+        // Fetch authoritative updater snapshot in parallel with loading vault contents
+        void backend
+          .getUpdateStatus()
+          .then((st) => {
+            if (!cancelled) applyUpdateStatus(st);
+          })
+          .catch(() => {
+            // Non-fatal in non-desktop environments
+          });
+
         if (state.activeVaultId) {
           await loadVaultContents(state);
+        }
+
+        if (!cancelled && state.autoCheckUpdates && backend.isDesktopRuntime()) {
+          autoUpdateTimer = window.setTimeout(() => {
+            if (cancelled) return;
+            if (updateStatusRef.current.state !== 'idle') return;
+            void backend
+              .checkForUpdates(false)
+              .then((st) => {
+                if (!cancelled) applyUpdateStatus(st);
+              })
+              .catch(() => {
+                // Silent background checks swallow offline / network errors
+              });
+          }, 1800);
         }
       } catch (err) {
         if (cancelled) return;
         showToast(err instanceof Error ? err.message : 'Could not connect to YourMind backend');
       }
     })();
+
     return () => {
       cancelled = true;
+      if (autoUpdateTimer !== null) window.clearTimeout(autoUpdateTimer);
     };
-  }, [loadVaultContents, showToast]);
+  }, [applyUpdateStatus, loadVaultContents, showToast]);
+
+  // Subscribe to Wails backend updater events (progress & macOS app menu trigger)
+  useEffect(() => {
+    const offStatus = backend.onUpdateStatus((status) => {
+      applyUpdateStatus(status);
+    });
+    const offOpen = backend.onOpenUpdates(() => {
+      openUpdatesHandlerRef.current();
+    });
+    return () => {
+      offStatus();
+      offOpen();
+    };
+  }, [applyUpdateStatus]);
 
   const refreshTree = useCallback(async () => {
     const vaultId = latestVaultIdRef.current;
@@ -1250,7 +1407,7 @@ export default function App() {
         applyFocusNodeId(null);
       }
       const nextEffRoot = resolveEffectiveRootNode(nextPresent, nextFocus);
-      if (!findNode(nextEffRoot, selectedIdRef.current)) {
+      if (!isInstanceValidInRoot(nextPresent.root, selectedIdRef.current, nextEffRoot)) {
         applySelectedId(nextEffRoot.id);
       }
     },
@@ -1297,9 +1454,41 @@ export default function App() {
   );
 
   const handleUpdateNode = useCallback(
-    (nodeId: string, patch: Partial<MindNode>) => {
+    (instanceId: string, patch: Partial<MindNode>) => {
       commitMapMutation((doc) => {
-        const nextRoot = updateNode(doc.root, nodeId, patch);
+        const leafId = getInstanceLeafNodeId(instanceId);
+        const canonicalId = resolveCanonicalNodeId(doc.root, instanceId);
+
+        // Placement (`side`) and `collapsed` belong to the specific node instance,
+        // while visual/content properties (`text`, `color`, `shape`) apply to the
+        // canonical node so every linked copy stays synchronised.
+        const instancePatch: Partial<MindNode> = {};
+        const canonicalPatch: Partial<MindNode> = {};
+        for (const key of Object.keys(patch) as Array<keyof MindNode>) {
+          if (key === 'side' || key === 'collapsed') {
+            (instancePatch as Record<string, unknown>)[key] = patch[key];
+          } else {
+            (canonicalPatch as Record<string, unknown>)[key] = patch[key];
+          }
+        }
+
+        let nextRoot = doc.root;
+        if (Object.keys(instancePatch).length > 0) {
+          nextRoot = updateNode(nextRoot, leafId, instancePatch);
+        }
+        if (Object.keys(canonicalPatch).length > 0) {
+          nextRoot = updateNode(nextRoot, canonicalId, canonicalPatch);
+          // Clear any legacy per-alias override on the alias node if updating colour/shape
+          if (leafId !== canonicalId) {
+            const aliasClear: Partial<MindNode> = {};
+            if (canonicalPatch.color !== undefined) aliasClear.color = '';
+            if (canonicalPatch.shape !== undefined) aliasClear.shape = '';
+            if (Object.keys(aliasClear).length > 0) {
+              nextRoot = updateNode(nextRoot, leafId, aliasClear);
+            }
+          }
+        }
+
         if (nextRoot === doc.root) return doc;
         return {
           ...doc,
@@ -1315,28 +1504,42 @@ export default function App() {
       commitActiveEditSync();
       const prevHist = historyRef.current;
       if (!prevHist) return;
-      const targetParentId = parentId ?? selectedIdRef.current;
+      const targetParentInstanceId = parentId ?? selectedIdRef.current;
       const currentDoc = prevHist.present;
-      if (!findNode(currentDoc.root, targetParentId)) return;
+      const targetLeafId = getInstanceLeafNodeId(targetParentInstanceId);
+      const targetCanonicalId = resolveCanonicalNodeId(currentDoc.root, targetParentInstanceId);
+      if (!findNode(currentDoc.root, targetCanonicalId)) return;
 
-      const res = addChildNode(currentDoc.root, targetParentId, '');
+      const res = addChildNode(currentDoc.root, targetCanonicalId, '');
       if (!res.added || !res.newNodeId || res.root === currentDoc.root) return;
 
-      const placeholderDoc: MindMap = { ...currentDoc, root: res.root };
+      let nextRoot = res.root;
+      const leafNode = findNode(nextRoot, targetLeafId);
+      const parentIsAlias = Boolean(leafNode?.linkTo);
+      if (parentIsAlias && leafNode?.collapsed) {
+        nextRoot = updateNode(nextRoot, targetLeafId, { collapsed: false });
+      }
+      const newInstanceId = composeChildInstanceId(
+        targetParentInstanceId,
+        res.newNodeId,
+        parentIsAlias,
+      );
+
+      const placeholderDoc: MindMap = { ...currentDoc, root: nextRoot };
       applyHistory({
         past: prevHist.past,
         present: placeholderDoc,
         future: prevHist.future,
       });
       editingSessionRef.current = {
-        id: res.newNodeId,
+        id: newInstanceId,
         draft: '',
         isNew: true,
         baseHistory: prevHist,
-        fallbackSelectionId: targetParentId,
+        fallbackSelectionId: targetParentInstanceId,
       };
-      applySelectedId(res.newNodeId);
-      setEditingId(res.newNodeId);
+      applySelectedId(newInstanceId);
+      setEditingId(newInstanceId);
       setEditingDraft('');
       setEditingSelectAll(false);
       setIsNewEditingNode(true);
@@ -1352,20 +1555,25 @@ export default function App() {
       const resolvedTargetId = targetId ?? selectedIdRef.current;
       const currentDoc = prevHist.present;
       const effRoot = resolveEffectiveRootNode(currentDoc, focusNodeIdRef.current);
-      if (resolvedTargetId === effRoot.id) {
+      const targetLeafId = getInstanceLeafNodeId(resolvedTargetId);
+      if (resolvedTargetId === effRoot.id || targetLeafId === effRoot.id) {
         handleAddChild(resolvedTargetId);
         return;
       }
-      if (!findNode(currentDoc.root, resolvedTargetId)) return;
+      if (!findNode(currentDoc.root, targetLeafId)) return;
 
       const res = addSiblingNode(
         currentDoc.root,
-        resolvedTargetId,
+        targetLeafId,
         position,
         '',
         currentDoc.settings.layout,
       );
       if (!res.newNodeId || res.root === currentDoc.root) return;
+
+      const newInstanceId = isMirroredInstanceId(resolvedTargetId)
+        ? composeChildInstanceId(getInstanceParentPrefix(resolvedTargetId), res.newNodeId, true)
+        : res.newNodeId;
 
       const placeholderDoc: MindMap = { ...currentDoc, root: res.root };
       applyHistory({
@@ -1374,14 +1582,14 @@ export default function App() {
         future: prevHist.future,
       });
       editingSessionRef.current = {
-        id: res.newNodeId,
+        id: newInstanceId,
         draft: '',
         isNew: true,
         baseHistory: prevHist,
         fallbackSelectionId: resolvedTargetId,
       };
-      applySelectedId(res.newNodeId);
-      setEditingId(res.newNodeId);
+      applySelectedId(newInstanceId);
+      setEditingId(newInstanceId);
       setEditingDraft('');
       setEditingSelectAll(false);
       setIsNewEditingNode(true);
@@ -1397,9 +1605,9 @@ export default function App() {
       }
       const currentDoc = historyRef.current?.present;
       if (!currentDoc) return;
-      const node = findNode(currentDoc.root, id);
-      if (!node) return;
-      const draft = initialText !== undefined ? initialText : node.text;
+      const canonical = resolveCanonicalNode(currentDoc.root, id);
+      if (!canonical) return;
+      const draft = initialText !== undefined ? initialText : canonical.text;
       const selectAll = initialText === undefined;
 
       editingSessionRef.current = {
@@ -1419,28 +1627,61 @@ export default function App() {
   );
 
   const handleDeleteNode = useCallback(
-    (nodeId: string) => {
+    (nodeId: string, opts?: { silent?: boolean }): boolean => {
       commitActiveEditSync();
       const prevHist = historyRef.current;
-      if (!prevHist) return;
+      if (!prevHist) return false;
       const currentDoc = prevHist.present;
       const effRoot = resolveEffectiveRootNode(currentDoc, focusNodeIdRef.current);
-      if (nodeId === currentDoc.root.id || nodeId === effRoot.id) return;
+      const leafId = getInstanceLeafNodeId(nodeId);
+      if (leafId === currentDoc.root.id || nodeId === effRoot.id || leafId === effRoot.id) {
+        return false;
+      }
 
-      const { root, fallbackSelectionId } = deleteNode(
+      const targetLeaf = findNode(currentDoc.root, leafId);
+      const wasAlias = Boolean(targetLeaf?.linkTo);
+      const leafParent = findParent(currentDoc.root, leafId)?.parent ?? null;
+
+      const { root, fallbackSelectionId, promotedAliasIds } = deleteNode(
         currentDoc.root,
-        nodeId,
+        leafId,
         currentDoc.settings.layout,
       );
-      if (root === currentDoc.root) return;
+      if (root === currentDoc.root) return false;
+
+      let nextSelection = fallbackSelectionId;
+      if (isMirroredInstanceId(nodeId)) {
+        const prefix = getInstanceParentPrefix(nodeId);
+        if (leafParent && fallbackSelectionId === leafParent.id) {
+          nextSelection = prefix;
+        } else {
+          nextSelection = composeChildInstanceId(prefix, fallbackSelectionId, true);
+        }
+      }
 
       const nextHist = pushHistory(prevHist, { ...currentDoc, root });
       applyHistory(nextHist);
       scheduleSave(nextHist.present);
-      applySelectedId(fallbackSelectionId);
+      applySelectedId(nextSelection);
       clearEditingState();
+
+      if (!opts?.silent) {
+        if (wasAlias) {
+          showToast('Removed linked copy (original unchanged)');
+        } else if (promotedAliasIds && promotedAliasIds.length > 0) {
+          showToast('Deleted node — linked copy promoted to preserve branch');
+        }
+      }
+      return true;
     },
-    [applyHistory, applySelectedId, clearEditingState, commitActiveEditSync, scheduleSave],
+    [
+      applyHistory,
+      applySelectedId,
+      clearEditingState,
+      commitActiveEditSync,
+      scheduleSave,
+      showToast,
+    ],
   );
 
   const handleDuplicateNode = useCallback(
@@ -1450,15 +1691,20 @@ export default function App() {
       if (!prevHist) return;
       const currentDoc = prevHist.present;
       const effRoot = resolveEffectiveRootNode(currentDoc, focusNodeIdRef.current);
-      if (nodeId === currentDoc.root.id || nodeId === effRoot.id) return;
+      const leafId = getInstanceLeafNodeId(nodeId);
+      if (leafId === currentDoc.root.id || nodeId === effRoot.id || leafId === effRoot.id) return;
 
       const { root, newNodeId } = duplicateBranch(currentDoc.root, nodeId);
       if (root === currentDoc.root) return;
 
+      const nextInstanceId = isMirroredInstanceId(nodeId)
+        ? composeChildInstanceId(getInstanceParentPrefix(nodeId), newNodeId, true)
+        : newNodeId;
+
       const nextHist = pushHistory(prevHist, { ...currentDoc, root });
       applyHistory(nextHist);
       scheduleSave(nextHist.present);
-      applySelectedId(newNodeId);
+      applySelectedId(nextInstanceId);
     },
     [applyHistory, applySelectedId, commitActiveEditSync, scheduleSave],
   );
@@ -1476,15 +1722,18 @@ export default function App() {
       if (!changed) return;
       const nextDoc = historyRef.current?.present;
       if (!nextDoc) return;
-      const toggled = findNode(nextDoc.root, nodeId);
-      if (
-        toggled?.collapsed &&
-        selectedIdRef.current !== nodeId &&
-        isDescendant(toggled, selectedIdRef.current)
-      ) {
-        const effRoot = resolveEffectiveRootNode(nextDoc, focusNodeIdRef.current);
-        if (findNode(effRoot, nodeId)) {
-          applySelectedId(nodeId);
+      const leafId = getInstanceLeafNodeId(nodeId);
+      const toggled = findNode(nextDoc.root, leafId);
+      const curSel = selectedIdRef.current;
+      if (toggled?.collapsed && curSel !== nodeId) {
+        const hiddenMirroredDescendant = curSel.startsWith(`${nodeId}${LINK_INSTANCE_SEP}`);
+        const hiddenDirectDescendant =
+          !isMirroredInstanceId(curSel) && isDescendant(toggled, curSel);
+        if (hiddenMirroredDescendant || hiddenDirectDescendant) {
+          const effRoot = resolveEffectiveRootNode(nextDoc, focusNodeIdRef.current);
+          if (isInstanceValidInRoot(nextDoc.root, nodeId, effRoot)) {
+            applySelectedId(nodeId);
+          }
         }
       }
     },
@@ -1493,6 +1742,13 @@ export default function App() {
 
   const handleReparentNode = useCallback(
     (dragId: string, targetParentId: string) => {
+      const prevDoc = historyRef.current?.present;
+      const dragLeafId = getInstanceLeafNodeId(dragId);
+      const targetCanonicalId = prevDoc
+        ? resolveCanonicalNodeId(prevDoc.root, targetParentId)
+        : targetParentId;
+      const prevParentId = prevDoc ? findParent(prevDoc.root, dragLeafId)?.parent.id : null;
+
       const changed = commitMapMutation((doc) => {
         const nextRoot = reparentNode(doc.root, dragId, targetParentId);
         if (nextRoot === doc.root) return doc;
@@ -1502,24 +1758,52 @@ export default function App() {
         };
       });
       if (changed) {
-        applySelectedId(dragId);
+        const nextDoc = historyRef.current?.present;
+        const targetLeaf = nextDoc
+          ? findNode(nextDoc.root, getInstanceLeafNodeId(targetParentId))
+          : null;
+        const nextSelected = composeChildInstanceId(
+          targetParentId,
+          dragLeafId,
+          Boolean(targetLeaf?.linkTo),
+        );
+        applySelectedId(nextSelected);
+      } else if (
+        prevDoc &&
+        dragLeafId !== prevDoc.root.id &&
+        dragLeafId !== targetCanonicalId &&
+        prevParentId !== targetCanonicalId
+      ) {
+        showToast('Cannot move branch — would create a circular link');
       }
     },
-    [applySelectedId, commitMapMutation],
+    [applySelectedId, commitMapMutation, showToast],
   );
 
-  // Auto-keep selected node visible when navigating or creating nodes
-  useEffect(() => {
-    if (selectedId && layoutResult) {
-      ensureNodeVisible(selectedId, layoutResult);
-    }
-  }, [selectedId, layoutResult, ensureNodeVisible]);
+  const handleExpandAll = useCallback(() => {
+    const changed = commitMapMutation((doc) => {
+      const nextRoot = setAllCollapsed(doc.root, false);
+      if (nextRoot === doc.root) return doc;
+      return { ...doc, root: nextRoot };
+    });
+    if (changed) showToast('Expanded all branches');
+  }, [commitMapMutation, showToast]);
 
-  // --- Find in Map ---
-  const findMatches = useMemo(() => {
-    if (!activeMap || !findQuery.trim()) return [];
-    return searchNodes(activeMap.root, findQuery);
-  }, [activeMap, findQuery]);
+  const handleCollapseAll = useCallback(() => {
+    const changed = commitMapMutation((doc) => {
+      const nextRoot = setAllCollapsed(doc.root, true);
+      if (nextRoot === doc.root) return doc;
+      return { ...doc, root: nextRoot };
+    });
+    if (changed) {
+      const nextDoc = historyRef.current?.present;
+      if (nextDoc) {
+        const effRoot = resolveEffectiveRootNode(nextDoc, focusNodeIdRef.current);
+        applySelectedId(effRoot.id);
+      }
+      showToast('Collapsed all branches');
+    }
+  }, [applySelectedId, commitMapMutation, showToast]);
 
   const selectAndRevealNode = useCallback(
     (id: string) => {
@@ -1529,7 +1813,8 @@ export default function App() {
 
       if (focusNodeIdRef.current) {
         const focusedNode = findNode(currentDoc.root, focusNodeIdRef.current);
-        if (!focusedNode || !findNode(focusedNode, id)) {
+        const primarySegment = getInstanceSegments(id)[0] ?? id;
+        if (!focusedNode || !findNode(focusedNode, primarySegment)) {
           applyFocusNodeId(null);
         }
       }
@@ -1545,6 +1830,431 @@ export default function App() {
     },
     [applyFocusNodeId, applyHistory, applySelectedId],
   );
+
+  const handleJumpToLinkedPeer = useCallback(
+    (instanceId: string) => {
+      commitActiveEditSync();
+      const doc = historyRef.current?.present;
+      if (!doc) return;
+      const peers = getLinkedPeerIds(doc.root, instanceId);
+      if (peers.length < 2) return;
+      const leafId = getInstanceLeafNodeId(instanceId);
+      let idx = peers.indexOf(instanceId);
+      if (idx < 0) idx = peers.indexOf(leafId);
+      if (idx < 0) idx = 0;
+      const nextPeerId = peers[(idx + 1) % peers.length];
+      selectAndRevealNode(nextPeerId);
+    },
+    [commitActiveEditSync, selectAndRevealNode],
+  );
+
+  const handleUnlinkNode = useCallback(
+    (instanceId: string) => {
+      const changed = commitMapMutation((doc) => {
+        const nextRoot = unlinkNode(doc.root, instanceId);
+        if (nextRoot === doc.root) return doc;
+        return { ...doc, root: nextRoot };
+      });
+      if (changed) {
+        showToast('Unlinked — branch is now an independent copy');
+      }
+    },
+    [commitMapMutation, showToast],
+  );
+
+  // --- Copy / Cut / Paste / Paste as Linked ---
+
+  const writePlainTextToClipboard = useCallback((text: string) => {
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(text).catch(() => {
+        // Ignore clipboard permission denials in restricted webviews
+      });
+    }
+  }, []);
+
+  const readPlainTextFromClipboard = useCallback(async (): Promise<string> => {
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.readText) {
+      try {
+        return await navigator.clipboard.readText();
+      } catch {
+        return '';
+      }
+    }
+    return '';
+  }, []);
+
+  const handleCopyNode = useCallback(
+    (targetInstanceId?: string, opts?: { skipSystemWrite?: boolean }): string | null => {
+      commitActiveEditSync();
+      const doc = historyRef.current?.present;
+      if (!doc) return null;
+      const instId = targetInstanceId ?? selectedIdRef.current;
+      const snapshot = snapshotSubtreeForCopy(doc.root, instId);
+      if (!snapshot) return null;
+      const canonicalId = resolveCanonicalNodeId(doc.root, instId);
+
+      applyClipboard({
+        node: snapshot,
+        sourceNodeId: canonicalId,
+        sourceMapId: doc.id,
+        mode: 'copy',
+      });
+
+      const mdText = nodeToMarkdownText(snapshot, doc.root);
+      lastCopiedPlainTextRef.current = mdText;
+      if (!opts?.skipSystemWrite) {
+        writePlainTextToClipboard(mdText);
+      }
+      showToast(`Copied “${formatShortLabel(snapshot.text)}”`);
+      return mdText;
+    },
+    [applyClipboard, commitActiveEditSync, showToast, writePlainTextToClipboard],
+  );
+
+  const handleCutNode = useCallback(
+    (targetInstanceId?: string, opts?: { skipSystemWrite?: boolean }): string | null => {
+      commitActiveEditSync();
+      const doc = historyRef.current?.present;
+      if (!doc) return null;
+      const instId = targetInstanceId ?? selectedIdRef.current;
+      const effRoot = resolveEffectiveRootNode(doc, focusNodeIdRef.current);
+      const leafId = getInstanceLeafNodeId(instId);
+      if (leafId === doc.root.id || instId === effRoot.id || leafId === effRoot.id) {
+        showToast('Cannot cut the central root node');
+        return null;
+      }
+
+      const snapshot = snapshotSubtreeForCopy(doc.root, instId);
+      if (!snapshot) return null;
+      const canonicalId = resolveCanonicalNodeId(doc.root, instId);
+      const mdText = nodeToMarkdownText(snapshot, doc.root);
+
+      const deleted = handleDeleteNode(instId, { silent: true });
+      if (!deleted) return null;
+
+      applyClipboard({
+        node: snapshot,
+        sourceNodeId: canonicalId,
+        sourceMapId: doc.id,
+        mode: 'cut',
+        cutConsumed: false,
+      });
+
+      lastCopiedPlainTextRef.current = mdText;
+      if (!opts?.skipSystemWrite) {
+        writePlainTextToClipboard(mdText);
+      }
+      showToast(`Cut “${formatShortLabel(snapshot.text)}”`);
+      return mdText;
+    },
+    [applyClipboard, commitActiveEditSync, handleDeleteNode, showToast, writePlainTextToClipboard],
+  );
+
+  const handlePasteNormal = useCallback(
+    async (targetInstanceId?: string, externalText?: string) => {
+      commitActiveEditSync();
+      if (!historyRef.current) return;
+      const parentInstId = targetInstanceId ?? selectedIdRef.current;
+
+      const sysText =
+        externalText !== undefined ? externalText : await readPlainTextFromClipboard();
+
+      const prevHist = historyRef.current;
+      if (!prevHist) return;
+      const doc = prevHist.present;
+      const clip = clipboardRef.current;
+
+      const useInternal =
+        Boolean(clip) && (!sysText || sysText === lastCopiedPlainTextRef.current);
+
+      if (useInternal && clip) {
+        const preserveIds =
+          clip.mode === 'cut' && !clip.cutConsumed && clip.sourceMapId === doc.id;
+        const res = pasteSubtreeAsChild(doc.root, parentInstId, clip.node, preserveIds);
+        if (!res.added) return;
+
+        const nextHist = pushHistory(prevHist, { ...doc, root: res.root });
+        applyHistory(nextHist);
+        scheduleSave(nextHist.present);
+        applySelectedId(res.newInstanceId);
+        if (preserveIds) {
+          applyClipboard({ ...clip, cutConsumed: true });
+        }
+        showToast(`Pasted “${formatShortLabel(clip.node.text)}”`);
+        return;
+      }
+
+      if (sysText && sysText.trim().length > 0) {
+        const parsedNodes = parseClipboardTextToNodes(sysText);
+        if (parsedNodes.length === 0) return;
+        const res = pasteNodesAsChildren(doc.root, parentInstId, parsedNodes);
+        if (res.addedCount === 0) return;
+
+        const nextHist = pushHistory(prevHist, { ...doc, root: res.root });
+        applyHistory(nextHist);
+        scheduleSave(nextHist.present);
+        if (res.firstInstanceId) applySelectedId(res.firstInstanceId);
+        showToast(
+          res.addedCount === 1 ? 'Pasted from clipboard' : `Pasted ${res.addedCount} nodes`,
+        );
+      }
+    },
+    [
+      applyClipboard,
+      applyHistory,
+      applySelectedId,
+      commitActiveEditSync,
+      readPlainTextFromClipboard,
+      scheduleSave,
+      showToast,
+    ],
+  );
+
+  const handlePasteLinked = useCallback(
+    (targetInstanceId?: string) => {
+      commitActiveEditSync();
+      const prevHist = historyRef.current;
+      if (!prevHist) return;
+      const doc = prevHist.present;
+      const parentInstId = targetInstanceId ?? selectedIdRef.current;
+      const clip = clipboardRef.current;
+
+      if (!clip) {
+        showToast('Copy a node first to paste a linked copy');
+        return;
+      }
+      if (clip.sourceMapId !== doc.id) {
+        showToast('Linked copies can only reference nodes within the same mind map');
+        return;
+      }
+      if (clip.mode === 'cut' && !findNode(doc.root, clip.sourceNodeId)) {
+        showToast('Paste the cut node first before creating a linked copy');
+        return;
+      }
+
+      const res = pasteLinkedNodeAsChild(doc.root, parentInstId, clip.sourceNodeId);
+      if (!res.added) {
+        showToast(res.error || 'Cannot paste linked copy here');
+        return;
+      }
+
+      const nextHist = pushHistory(prevHist, { ...doc, root: res.root });
+      applyHistory(nextHist);
+      scheduleSave(nextHist.present);
+      applySelectedId(res.newInstanceId);
+      showToast(`Linked “${formatShortLabel(clip.node.text)}” (live-synced)`);
+    },
+    [applyHistory, applySelectedId, commitActiveEditSync, scheduleSave, showToast],
+  );
+
+  // --- Self-Update Handlers ---
+
+  const handleCheckForUpdates = useCallback(
+    async (manual: boolean) => {
+      try {
+        const st = await backend.checkForUpdates(manual);
+        applyUpdateStatus(st);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Unable to check for updates';
+        if (manual) {
+          applyUpdateStatus({
+            ...updateStatusRef.current,
+            state: 'error',
+            errorMessage: message,
+          });
+        }
+      }
+    },
+    [applyUpdateStatus],
+  );
+
+  const handleOpenUpdates = useCallback(() => {
+    commitActiveEditSync();
+    setContextMenu(null);
+    setUpdateModalOpen(true);
+    if (updateStatusRef.current.state === 'idle') {
+      void handleCheckForUpdates(true);
+    }
+  }, [commitActiveEditSync, handleCheckForUpdates]);
+
+  useEffect(() => {
+    openUpdatesHandlerRef.current = handleOpenUpdates;
+  }, [handleOpenUpdates]);
+
+  const handleDownloadUpdate = useCallback(async () => {
+    try {
+      const st = await backend.downloadUpdate();
+      applyUpdateStatus(st);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to download update';
+      applyUpdateStatus({
+        ...updateStatusRef.current,
+        state: 'error',
+        errorMessage: message,
+      });
+    }
+  }, [applyUpdateStatus]);
+
+  const handleRestartToApplyUpdate = useCallback(async () => {
+    commitActiveEditSync();
+    const ok = await flushSave();
+    if (!ok) {
+      const proceed = await backend.confirm(
+        'Unsaved Changes',
+        'Your latest changes could not be saved to disk. Restart to apply the update anyway?',
+        'Restart anyway',
+      );
+      if (!proceed) return;
+    }
+    try {
+      await backend.restartToApplyUpdate();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not restart to apply update');
+    }
+  }, [commitActiveEditSync, flushSave, showToast]);
+
+  const handleSkipUpdateVersion = useCallback(
+    async (ver: string) => {
+      try {
+        await backend.skipUpdateVersion(ver);
+        setAppState((prev) => (prev ? { ...prev, skippedVersion: ver } : prev));
+        const st = await backend.getUpdateStatus().catch(() => null);
+        if (st) applyUpdateStatus(st);
+        setUpdateModalOpen(false);
+        showToast(`Skipped version v${ver.replace(/^v/, '')}`);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Could not skip version');
+      }
+    },
+    [applyUpdateStatus, showToast],
+  );
+
+  const handleToggleAutoCheckUpdates = useCallback(async (enabled: boolean) => {
+    setAppState((prev) => (prev ? { ...prev, autoCheckUpdates: enabled } : prev));
+    try {
+      await backend.setAutoCheckUpdates(enabled);
+    } catch {
+      // non-fatal preference error
+    }
+  }, []);
+
+  const handleOpenReleaseUrl = useCallback(
+    async (url?: string) => {
+      if (!url) return;
+      try {
+        await backend.openReleaseUrl(url);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Could not open release page');
+      }
+    },
+    [showToast],
+  );
+
+  // --- Context Menu Openers ---
+
+  const handleOpenNodeContextMenu = useCallback(
+    (e: React.MouseEvent, node: PositionedNode) => {
+      commitActiveEditSync();
+      applySelectedId(node.id);
+      const doc = historyRef.current?.present;
+      if (!doc) return;
+      const effRoot = resolveEffectiveRootNode(doc, focusNodeIdRef.current);
+      setContextMenu({
+        kind: 'node',
+        x: e.clientX,
+        y: e.clientY,
+        instanceId: node.id,
+        label: node.node.text || 'Idea',
+        isRootBoundary: node.id === effRoot.id || node.realNodeId === doc.root.id,
+        isMapRoot: node.realNodeId === doc.root.id,
+        hasChildren: node.hasChildren,
+        isCollapsed: node.collapsed,
+        isFocused: focusNodeIdRef.current === node.canonicalId,
+        linkRole: node.linkRole,
+        linkCount: node.linkCount,
+      });
+    },
+    [applySelectedId, commitActiveEditSync],
+  );
+
+  const handleOpenOutlineNodeContextMenu = useCallback(
+    (e: React.MouseEvent, instanceId: string) => {
+      commitActiveEditSync();
+      selectAndRevealNode(instanceId);
+      const doc = historyRef.current?.present;
+      if (!doc) return;
+      const effRoot = resolveEffectiveRootNode(doc, focusNodeIdRef.current);
+      const pos = layoutResult?.nodeMap.get(instanceId);
+      if (pos) {
+        setContextMenu({
+          kind: 'node',
+          x: e.clientX,
+          y: e.clientY,
+          instanceId: pos.id,
+          label: pos.node.text || 'Idea',
+          isRootBoundary: pos.id === effRoot.id || pos.realNodeId === doc.root.id,
+          isMapRoot: pos.realNodeId === doc.root.id,
+          hasChildren: pos.hasChildren,
+          isCollapsed: pos.collapsed,
+          isFocused: focusNodeIdRef.current === pos.canonicalId,
+          linkRole: pos.linkRole,
+          linkCount: pos.linkCount,
+        });
+        return;
+      }
+
+      const leafId = getInstanceLeafNodeId(instanceId);
+      const leaf = findNode(doc.root, leafId);
+      const canonical = resolveCanonicalNode(doc.root, instanceId);
+      if (!leaf || !canonical) return;
+      const aliases = findLinkedAliases(doc.root, canonical.id);
+      let linkRole: NodeLinkRole = 'none';
+      if (leaf.linkTo) linkRole = 'alias';
+      else if (isMirroredInstanceId(instanceId)) linkRole = 'alias-descendant';
+      else if (aliases.length > 0) linkRole = 'source';
+
+      setContextMenu({
+        kind: 'node',
+        x: e.clientX,
+        y: e.clientY,
+        instanceId,
+        label: canonical.text || 'Idea',
+        isRootBoundary: instanceId === effRoot.id || leafId === doc.root.id,
+        isMapRoot: leafId === doc.root.id,
+        hasChildren: (canonical.children?.length ?? 0) > 0,
+        isCollapsed: Boolean(leaf.collapsed),
+        isFocused: focusNodeIdRef.current === canonical.id,
+        linkRole,
+        linkCount: linkRole === 'alias' || linkRole === 'source' ? 1 + aliases.length : 0,
+      });
+    },
+    [commitActiveEditSync, layoutResult, selectAndRevealNode],
+  );
+
+  const handleOpenCanvasContextMenu = useCallback(
+    (e: React.MouseEvent) => {
+      commitActiveEditSync();
+      setContextMenu({
+        kind: 'canvas',
+        x: e.clientX,
+        y: e.clientY,
+      });
+    },
+    [commitActiveEditSync],
+  );
+
+  // Auto-keep selected node visible when navigating or creating nodes
+  useEffect(() => {
+    if (selectedId && layoutResult) {
+      ensureNodeVisible(selectedId, layoutResult);
+    }
+  }, [selectedId, layoutResult, ensureNodeVisible]);
+
+  // --- Find in Map ---
+  const findMatches = useMemo(() => {
+    if (!activeMap || !findQuery.trim()) return [];
+    return searchNodes(activeMap.root, findQuery);
+  }, [activeMap, findQuery]);
 
   const clampedFindIndex =
     findMatches.length === 0 ? 0 : Math.min(findIndex, findMatches.length - 1);
@@ -1576,6 +2286,7 @@ export default function App() {
   // --- Modal / Overlay Open Helpers (always commit active inline edit first) ---
   const handleOpenExport = useCallback(() => {
     commitActiveEditSync();
+    setContextMenu(null);
     if (historyRef.current?.present) {
       setExportOpen(true);
     }
@@ -1583,6 +2294,7 @@ export default function App() {
 
   const handleOpenFind = useCallback(() => {
     commitActiveEditSync();
+    setContextMenu(null);
     if (historyRef.current?.present) {
       setFindOpen(true);
     }
@@ -1590,11 +2302,13 @@ export default function App() {
 
   const handleOpenPalette = useCallback(() => {
     commitActiveEditSync();
+    setContextMenu(null);
     setPaletteOpen(true);
   }, [commitActiveEditSync]);
 
   const handleOpenVaultModal = useCallback(() => {
     commitActiveEditSync();
+    setContextMenu(null);
     setVaultModalOpen(true);
   }, [commitActiveEditSync]);
 
@@ -1619,8 +2333,95 @@ export default function App() {
     }
   }, [colorMode]);
 
+  // --- Native DOM Copy / Cut / Paste Listeners (ensures macOS WKWebView Edit menu works cleanly) ---
+  useEffect(() => {
+    const shouldIgnoreClipboardEvent = (target: EventTarget | null): boolean => {
+      if (vaultModalOpen || paletteOpen || exportOpen || shortcutsOpen || updateModalOpen) {
+        return true;
+      }
+      if (editingId !== null || editingSessionRef.current !== null) return true;
+      if (!historyRef.current?.present) return true;
+      const el = target as HTMLElement | null;
+      if (el?.tagName === 'INPUT' || el?.tagName === 'TEXTAREA' || el?.isContentEditable) {
+        return true;
+      }
+      const selText = window.getSelection?.()?.toString() ?? '';
+      return selText.length > 0;
+    };
+
+    const onCopy = (e: ClipboardEvent) => {
+      if (shouldIgnoreClipboardEvent(e.target)) return;
+      const now = Date.now();
+      if (
+        lastClipboardActionRef.current.type === 'copy' &&
+        now - lastClipboardActionRef.current.at < 100
+      ) {
+        return;
+      }
+      e.preventDefault();
+      lastClipboardActionRef.current = { type: 'copy', at: now };
+      const md = handleCopyNode(undefined, { skipSystemWrite: true });
+      if (md && e.clipboardData) {
+        e.clipboardData.setData('text/plain', md);
+      }
+    };
+
+    const onCut = (e: ClipboardEvent) => {
+      if (shouldIgnoreClipboardEvent(e.target)) return;
+      const now = Date.now();
+      if (
+        lastClipboardActionRef.current.type === 'cut' &&
+        now - lastClipboardActionRef.current.at < 100
+      ) {
+        return;
+      }
+      e.preventDefault();
+      lastClipboardActionRef.current = { type: 'cut', at: now };
+      const md = handleCutNode(undefined, { skipSystemWrite: true });
+      if (md && e.clipboardData) {
+        e.clipboardData.setData('text/plain', md);
+      }
+    };
+
+    const onPaste = (e: ClipboardEvent) => {
+      if (shouldIgnoreClipboardEvent(e.target)) return;
+      const now = Date.now();
+      if (
+        lastClipboardActionRef.current.type === 'paste' &&
+        now - lastClipboardActionRef.current.at < 100
+      ) {
+        return;
+      }
+      e.preventDefault();
+      lastClipboardActionRef.current = { type: 'paste', at: now };
+      const text = e.clipboardData?.getData('text/plain') ?? '';
+      void handlePasteNormal(undefined, text);
+    };
+
+    document.addEventListener('copy', onCopy);
+    document.addEventListener('cut', onCut);
+    document.addEventListener('paste', onPaste);
+    return () => {
+      document.removeEventListener('copy', onCopy);
+      document.removeEventListener('cut', onCut);
+      document.removeEventListener('paste', onPaste);
+    };
+  }, [
+    editingId,
+    exportOpen,
+    handleCopyNode,
+    handleCutNode,
+    handlePasteNormal,
+    paletteOpen,
+    shortcutsOpen,
+    updateModalOpen,
+    vaultModalOpen,
+  ]);
+
   // --- Global Keyboard Shortcuts ---
   useEffect(() => {
+    let pasteFallbackTimer: number | null = null;
+
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229) return;
 
@@ -1631,7 +2432,8 @@ export default function App() {
         target?.tagName === 'INPUT' ||
         target?.tagName === 'TEXTAREA' ||
         target?.isContentEditable;
-      const anyModalOpen = vaultModalOpen || paletteOpen || exportOpen || shortcutsOpen;
+      const anyModalOpen =
+        vaultModalOpen || paletteOpen || exportOpen || shortcutsOpen || updateModalOpen;
 
       // Global shortcuts that work outside modal stacking
       if (mod && !e.altKey && lowerKey === 'k') {
@@ -1689,12 +2491,20 @@ export default function App() {
 
       // Escape cascade (works even if a modal is open, find is open with external focus, or editingId is stuck)
       if (e.key === 'Escape') {
+        if (contextMenu) {
+          e.preventDefault();
+          setContextMenu(null);
+          return;
+        }
         if (anyModalOpen) {
           e.preventDefault();
           setVaultModalOpen(false);
           setPaletteOpen(false);
           setExportOpen(false);
           setShortcutsOpen(false);
+          if (updateStatusRef.current.state !== 'installing') {
+            setUpdateModalOpen(false);
+          }
           return;
         }
         if (editingId !== null || editingSessionRef.current !== null) {
@@ -1725,6 +2535,53 @@ export default function App() {
       if (!activeMap || !layoutResult) return;
 
       const rootBoundary = effectiveRoot?.id ?? activeMap.root.id;
+      const leafId = getInstanceLeafNodeId(selectedId);
+
+      // Copy / Cut / Paste / Paste as Linked
+      if (mod && !e.altKey && !e.shiftKey && lowerKey === 'c') {
+        const selText = window.getSelection?.()?.toString() ?? '';
+        if (!selText) {
+          e.preventDefault();
+          lastClipboardActionRef.current = { type: 'copy', at: Date.now() };
+          handleCopyNode(selectedId);
+        }
+        return;
+      }
+
+      if (mod && !e.altKey && !e.shiftKey && lowerKey === 'x') {
+        const selText = window.getSelection?.()?.toString() ?? '';
+        if (!selText) {
+          e.preventDefault();
+          lastClipboardActionRef.current = { type: 'cut', at: Date.now() };
+          handleCutNode(selectedId);
+        }
+        return;
+      }
+
+      if (mod && e.shiftKey && !e.altKey && lowerKey === 'v') {
+        e.preventDefault();
+        handlePasteLinked(selectedId);
+        return;
+      }
+
+      if (mod && !e.shiftKey && !e.altKey && lowerKey === 'v') {
+        // Allow native `paste` event to deliver synchronous clipboardData without permission
+        // prompts, with a short fallback for webviews that suppress `paste` on non-editable targets.
+        const pressedAt = Date.now();
+        if (pasteFallbackTimer !== null) window.clearTimeout(pasteFallbackTimer);
+        pasteFallbackTimer = window.setTimeout(() => {
+          pasteFallbackTimer = null;
+          if (
+            lastClipboardActionRef.current.type === 'paste' &&
+            lastClipboardActionRef.current.at >= pressedAt
+          ) {
+            return;
+          }
+          lastClipboardActionRef.current = { type: 'paste', at: Date.now() };
+          void handlePasteNormal(selectedIdRef.current);
+        }, 45);
+        return;
+      }
 
       // Zoom shortcuts
       if (mod && e.key === '0') {
@@ -1764,10 +2621,11 @@ export default function App() {
       // Focus selected branch
       if (mod && e.key === '.') {
         e.preventDefault();
-        if (focusNodeId === selectedId || selectedId === activeMap.root.id) {
+        const canonicalSel = resolveCanonicalNodeId(activeMap.root, selectedId);
+        if (focusNodeId === canonicalSel || canonicalSel === activeMap.root.id) {
           applyFocusNodeId(null);
         } else {
-          applyFocusNodeId(selectedId);
+          applyFocusNodeId(canonicalSel);
         }
         return;
       }
@@ -1828,10 +2686,10 @@ export default function App() {
       // Alt + Arrows: restructure tree (reorder / indent / outdent), respecting Focus Mode rootBoundary
       if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
         e.preventDefault();
-        if (selectedId === rootBoundary) return;
+        if (selectedId === rootBoundary || leafId === rootBoundary) return;
         const delta: -1 | 1 = e.key === 'ArrowUp' ? -1 : 1;
         commitMapMutation((doc) => {
-          const nextRoot = reorderSibling(doc.root, selectedId, delta, doc.settings.layout);
+          const nextRoot = reorderSibling(doc.root, leafId, delta, doc.settings.layout);
           if (nextRoot === doc.root) return doc;
           return { ...doc, root: nextRoot };
         });
@@ -1840,27 +2698,45 @@ export default function App() {
 
       if (e.altKey && e.key === 'ArrowRight') {
         e.preventDefault();
-        if (selectedId === rootBoundary) return;
-        commitMapMutation((doc) => {
-          const nextRoot = indentNode(doc.root, selectedId, doc.settings.layout);
+        if (selectedId === rootBoundary || leafId === rootBoundary) return;
+        const mirrored = isMirroredInstanceId(selectedId);
+        const prefix = mirrored ? getInstanceParentPrefix(selectedId) : '';
+        const changed = commitMapMutation((doc) => {
+          const nextRoot = indentNode(doc.root, leafId, doc.settings.layout);
           if (nextRoot === doc.root) return doc;
           return { ...doc, root: nextRoot };
         });
+        if (changed && mirrored) {
+          const nextDoc = historyRef.current?.present;
+          const newParent = nextDoc ? findParent(nextDoc.root, leafId)?.parent : null;
+          if (newParent) {
+            applySelectedId(`${prefix}${LINK_INSTANCE_SEP}${newParent.id}${LINK_INSTANCE_SEP}${leafId}`);
+          }
+        }
         return;
       }
 
       if (e.altKey && e.key === 'ArrowLeft') {
         e.preventDefault();
-        if (selectedId === rootBoundary) return;
+        if (selectedId === rootBoundary || leafId === rootBoundary) return;
         if (focusNodeId && effectiveRoot) {
-          const parentInfo = findParent(effectiveRoot, selectedId);
+          const parentInfo = findParent(effectiveRoot, leafId);
           if (!parentInfo || parentInfo.parent.id === rootBoundary) return;
         }
-        commitMapMutation((doc) => {
-          const nextRoot = outdentNode(doc.root, selectedId);
+        const mirrored = isMirroredInstanceId(selectedId);
+        const prefix = mirrored ? getInstanceParentPrefix(selectedId) : '';
+        const changed = commitMapMutation((doc) => {
+          const nextRoot = outdentNode(doc.root, leafId);
           if (nextRoot === doc.root) return doc;
           return { ...doc, root: nextRoot };
         });
+        if (changed && mirrored) {
+          if (isMirroredInstanceId(prefix)) {
+            applySelectedId(composeChildInstanceId(getInstanceParentPrefix(prefix), leafId, true));
+          } else {
+            applySelectedId(leafId);
+          }
+        }
         return;
       }
 
@@ -1892,7 +2768,10 @@ export default function App() {
     };
 
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      if (pasteFallbackTimer !== null) window.clearTimeout(pasteFallbackTimer);
+    };
   }, [
     activeMap,
     layoutResult,
@@ -1907,6 +2786,8 @@ export default function App() {
     paletteOpen,
     exportOpen,
     shortcutsOpen,
+    updateModalOpen,
+    contextMenu,
     handleManualSave,
     handleOpenExport,
     handleOpenFind,
@@ -1924,14 +2805,78 @@ export default function App() {
     handleStartEdit,
     handleToggleCollapse,
     handleDeleteNode,
+    handleCopyNode,
+    handleCutNode,
+    handlePasteNormal,
+    handlePasteLinked,
     commitMapMutation,
   ]);
 
   const selectedPositioned = layoutResult?.nodeMap.get(selectedId) ?? null;
   const selectedNode = useMemo(() => {
     if (!activeMap) return null;
-    return findNode(activeMap.root, selectedId) ?? activeMap.root;
+    return resolveCanonicalNode(activeMap.root, selectedId) ?? activeMap.root;
   }, [activeMap, selectedId]);
+
+  const contextMenuPasteState = useMemo(() => {
+    const copiedLabel = clipboard ? formatShortLabel(clipboard.node.text, 22) : undefined;
+    const canPaste =
+      Boolean(clipboard) ||
+      (typeof navigator !== 'undefined' && Boolean(navigator.clipboard?.readText));
+
+    if (!contextMenu || contextMenu.kind !== 'node' || !activeMap) {
+      return { canPaste, canPasteLinked: false, pasteLinkedHint: undefined, copiedLabel };
+    }
+    if (!clipboard) {
+      return {
+        canPaste,
+        canPasteLinked: false,
+        pasteLinkedHint: 'Copy a node first to paste a linked copy',
+        copiedLabel,
+      };
+    }
+    if (clipboard.sourceMapId !== activeMap.id) {
+      return {
+        canPaste,
+        canPasteLinked: false,
+        pasteLinkedHint: 'Linked copies must reference a node in the same map',
+        copiedLabel,
+      };
+    }
+    if (clipboard.mode === 'cut' && !findNode(activeMap.root, clipboard.sourceNodeId)) {
+      return {
+        canPaste,
+        canPasteLinked: false,
+        pasteLinkedHint: 'Paste the cut node first before creating a linked copy',
+        copiedLabel,
+      };
+    }
+    if (!findNode(activeMap.root, clipboard.sourceNodeId)) {
+      return {
+        canPaste,
+        canPasteLinked: false,
+        pasteLinkedHint: 'Original node no longer exists in this map',
+        copiedLabel,
+      };
+    }
+    if (clipboard.sourceNodeId === activeMap.root.id) {
+      return {
+        canPaste,
+        canPasteLinked: false,
+        pasteLinkedHint: 'Cannot link the central root node',
+        copiedLabel,
+      };
+    }
+    if (wouldCreateLinkCycle(activeMap.root, clipboard.sourceNodeId, contextMenu.instanceId)) {
+      return {
+        canPaste,
+        canPasteLinked: false,
+        pasteLinkedHint: 'Cannot create a circular link',
+        copiedLabel,
+      };
+    }
+    return { canPaste, canPasteLinked: true, pasteLinkedHint: undefined, copiedLabel };
+  }, [activeMap, clipboard, contextMenu]);
 
   const handleZoomBy = (factor: number) => {
     const cx = viewportSize.width / 2;
@@ -1963,6 +2908,7 @@ export default function App() {
         sidebarTab={sidebarTab}
         inspectorOpen={inspectorOpen}
         hasOpenMap={Boolean(activeMap)}
+        updateStatus={updateStatus}
         onToggleSidebar={() => setSidebarOpen((v) => !v)}
         onToggleOutline={() => {
           if (!sidebarOpen) {
@@ -1987,8 +2933,10 @@ export default function App() {
         onOpenExport={handleOpenExport}
         onOpenShortcuts={() => {
           commitActiveEditSync();
+          setContextMenu(null);
           setShortcutsOpen(true);
         }}
+        onOpenUpdates={handleOpenUpdates}
         onOpenVaultModal={handleOpenVaultModal}
         onToggleInspector={() => setInspectorOpen((v) => !v)}
       />
@@ -2032,6 +2980,7 @@ export default function App() {
             handleStartEdit(id);
           }}
           onToggleNodeCollapse={handleToggleCollapse}
+          onOutlineNodeContextMenu={handleOpenOutlineNodeContextMenu}
         />
       )}
 
@@ -2074,6 +3023,9 @@ export default function App() {
               setFindQuery('');
               setFindIndex(0);
             }}
+            onNodeContextMenu={handleOpenNodeContextMenu}
+            onCanvasContextMenu={handleOpenCanvasContextMenu}
+            onJumpToLinkedPeer={handleJumpToLinkedPeer}
             viewportRef={viewportRef}
           />
 
@@ -2110,6 +3062,7 @@ export default function App() {
               map={activeMap}
               mapPath={activeMapPath}
               selectedNode={selectedNode}
+              selectedPositioned={selectedPositioned}
               selectedDepth={selectedPositioned?.depth ?? 0}
               isDark={isDark}
               focusNodeId={focusNodeId}
@@ -2119,8 +3072,56 @@ export default function App() {
               onFocusNode={applyFocusNodeId}
               onToggleCollapse={handleToggleCollapse}
               onDuplicateNode={handleDuplicateNode}
-              onDeleteNode={handleDeleteNode}
+              onDeleteNode={(id) => void handleDeleteNode(id)}
+              onJumpToLinkedPeer={handleJumpToLinkedPeer}
+              onUnlinkNode={handleUnlinkNode}
               onClose={() => setInspectorOpen(false)}
+            />
+          )}
+
+          {contextMenu && (
+            <ContextMenu
+              menu={contextMenu}
+              canPaste={contextMenuPasteState.canPaste}
+              canPasteLinked={contextMenuPasteState.canPasteLinked}
+              pasteLinkedHint={contextMenuPasteState.pasteLinkedHint}
+              copiedLabel={contextMenuPasteState.copiedLabel}
+              onClose={() => setContextMenu(null)}
+              onNewChild={(id) => handleAddChild(id)}
+              onNewSibling={(id) => handleAddSibling(id, 'after')}
+              onRename={(id) => handleStartEdit(id)}
+              onCopy={(id) => {
+                handleCopyNode(id);
+              }}
+              onCut={(id) => {
+                handleCutNode(id);
+              }}
+              onPaste={(id) => {
+                void handlePasteNormal(id);
+              }}
+              onPasteLinked={(id) => handlePasteLinked(id)}
+              onDuplicate={(id) => handleDuplicateNode(id)}
+              onToggleCollapse={(id) => handleToggleCollapse(id)}
+              onFocusBranch={(id) => {
+                const doc = historyRef.current?.present;
+                if (!doc) return;
+                const canonicalId = resolveCanonicalNodeId(doc.root, id);
+                if (focusNodeIdRef.current === canonicalId || canonicalId === doc.root.id) {
+                  applyFocusNodeId(null);
+                } else {
+                  applyFocusNodeId(canonicalId);
+                }
+              }}
+              onJumpToLinkedPeer={handleJumpToLinkedPeer}
+              onUnlinkNode={handleUnlinkNode}
+              onDelete={(id) => {
+                handleDeleteNode(id);
+              }}
+              onFitToScreen={() => fitToScreen()}
+              onResetZoom={() => setCamera((prev) => ({ ...prev, zoom: 1 }))}
+              onExpandAll={handleExpandAll}
+              onCollapseAll={handleCollapseAll}
+              onOpenPalette={handleOpenPalette}
             />
           )}
         </ErrorBoundary>
@@ -2199,11 +3200,15 @@ export default function App() {
           onToggleFocus={() => {
             const curDoc = historyRef.current?.present;
             if (!curDoc) return;
-            const curSel = selectedIdRef.current;
+            const canonicalSel = resolveCanonicalNodeId(curDoc.root, selectedIdRef.current);
             applyFocusNodeId(
-              focusNodeIdRef.current === curSel || curSel === curDoc.root.id ? null : curSel,
+              focusNodeIdRef.current === canonicalSel || canonicalSel === curDoc.root.id
+                ? null
+                : canonicalSel,
             );
           }}
+          onExpandAll={handleExpandAll}
+          onCollapseAll={handleCollapseAll}
           onToggleOutline={() => {
             setSidebarOpen(true);
             setSidebarTab((prev) => (prev === 'outline' ? 'vault' : 'outline'));
@@ -2213,6 +3218,7 @@ export default function App() {
           onOpenExport={handleOpenExport}
           onOpenVaultModal={handleOpenVaultModal}
           onOpenShortcuts={() => setShortcutsOpen(true)}
+          onOpenUpdates={handleOpenUpdates}
         />
       )}
 
@@ -2226,6 +3232,20 @@ export default function App() {
       )}
 
       {shortcutsOpen && <ShortcutsModal onClose={() => setShortcutsOpen(false)} />}
+
+      {updateModalOpen && (
+        <UpdateModal
+          status={updateStatus}
+          autoCheckUpdates={appState?.autoCheckUpdates ?? true}
+          onCheckNow={() => void handleCheckForUpdates(true)}
+          onDownload={() => void handleDownloadUpdate()}
+          onRestart={() => void handleRestartToApplyUpdate()}
+          onSkipVersion={(ver) => void handleSkipUpdateVersion(ver)}
+          onOpenReleaseUrl={(url) => void handleOpenReleaseUrl(url)}
+          onToggleAutoCheck={(enabled) => void handleToggleAutoCheckUpdates(enabled)}
+          onClose={() => setUpdateModalOpen(false)}
+        />
+      )}
 
       {toast && <div className="toast">{toast}</div>}
     </div>

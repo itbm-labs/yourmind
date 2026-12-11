@@ -15,6 +15,9 @@ export interface AppState {
      */
     "runtimeMode": string;
     "homeDir": string;
+    "appVersion": string;
+    "autoCheckUpdates": boolean;
+    "skippedVersion"?: string;
 }
 
 /**
@@ -91,6 +94,11 @@ export interface Node {
      * hides descendants when true
      */
     "collapsed"?: boolean;
+
+    /**
+     * canonical node ID within the same map for linked (symlink) duplicates
+     */
+    "linkTo"?: string;
     "children"?: (Node | null)[] | null;
 }
 
@@ -116,6 +124,30 @@ export interface TreeEntry {
     "isDir": boolean;
     "updatedAt"?: string;
     "children"?: TreeEntry[] | null;
+}
+
+/**
+ * UpdateStatus describes the live status of the Wails v3 self-updater.
+ */
+export interface UpdateStatus {
+    /**
+     * idle | checking | up-to-date | available | downloading | verifying | installing | ready | error
+     */
+    "state": string;
+    "currentVersion": string;
+    "latestVersion"?: string;
+    "releaseName"?: string;
+    "releaseNotes"?: string;
+    "publishedAt"?: string;
+    "releaseUrl"?: string;
+    "assetName"?: string;
+    "assetSize"?: number;
+    "canAutoInstall": boolean;
+    "downloaded"?: number;
+    "total"?: number;
+    "skippedVersion"?: string;
+    "errorMessage"?: string;
+    "checkedAt"?: string;
 }
 
 /**

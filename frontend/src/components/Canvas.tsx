@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, ChevronUp, Focus, Search, X } from 'lucide-react';
+import { ChevronDown, ChevronUp, Focus, Link2, Search, X } from 'lucide-react';
 import type { MindMap, MindNode } from '../types/mindmap';
 import type { LayoutResult, PositionedNode } from '../state/layoutEngine';
 import { getContrastTextColor, getFontCssStack } from '../state/themes';
@@ -37,11 +37,15 @@ interface CanvasProps {
   onFindQueryChange: (q: string) => void;
   onFindStep: (delta: 1 | -1) => void;
   onCloseFind: () => void;
+  onNodeContextMenu: (e: React.MouseEvent, node: PositionedNode) => void;
+  onCanvasContextMenu: (e: React.MouseEvent) => void;
+  onJumpToLinkedPeer: (instanceId: string) => void;
   viewportRef: React.RefObject<HTMLDivElement | null>;
 }
 
 interface DragState {
   nodeId: string;
+  realNodeId: string;
   label: string;
   color: string;
   startX: number;
@@ -101,9 +105,13 @@ export const Canvas: React.FC<CanvasProps> = ({
   onFindQueryChange,
   onFindStep,
   onCloseFind,
+  onNodeContextMenu,
+  onCanvasContextMenu,
+  onJumpToLinkedPeer,
   viewportRef,
 }) => {
   const [isPanning, setIsPanning] = useState(false);
+  const [hoveredLinkGroupId, setHoveredLinkGroupId] = useState<string | null>(null);
   const isPanningRef = useRef(false);
   const panStartRef = useRef<{ mx: number; my: number; cx: number; cy: number } | null>(null);
 
@@ -241,11 +249,20 @@ export const Canvas: React.FC<CanvasProps> = ({
           const layout = layoutResultRef.current;
           const wx = (e.clientX - rect.left - cam.x) / cam.zoom;
           const wy = (e.clientY - rect.top - cam.y) / cam.zoom;
-          const draggedNode = layout.nodeMap.get(currentDrag.nodeId)?.node;
+          const draggedPos = layout.nodeMap.get(currentDrag.nodeId);
+          const draggedNode = draggedPos?.node;
 
           for (const candidate of layout.nodes) {
             if (candidate.id === currentDrag.nodeId) continue;
-            if (draggedNode && isDescendant(draggedNode, candidate.id)) continue;
+            if (candidate.realNodeId === currentDrag.realNodeId) continue;
+            if (candidate.canonicalId === currentDrag.realNodeId) continue;
+            if (
+              draggedNode &&
+              (isDescendant(draggedNode, candidate.realNodeId) ||
+                isDescendant(draggedNode, candidate.canonicalId))
+            ) {
+              continue;
+            }
             if (
               wx >= candidate.x - 10 &&
               wx <= candidate.x + candidate.w + 10 &&
@@ -310,6 +327,9 @@ export const Canvas: React.FC<CanvasProps> = ({
 
   const matchSet = useMemo(() => new Set(findMatches), [findMatches]);
 
+  const selectedLinkGroupId = layoutResult.nodeMap.get(selectedId)?.linkGroupId ?? null;
+  const activeLinkGroupId = hoveredLinkGroupId ?? selectedLinkGroupId;
+
   const focusTrail = useMemo<MindNode[]>(() => {
     if (!focusNodeId) return [];
     return getPathToNode(map.root, focusNodeId);
@@ -335,6 +355,11 @@ export const Canvas: React.FC<CanvasProps> = ({
         backgroundPosition: `${camera.x}px ${camera.y}px`,
       }}
       onMouseDown={handleViewportMouseDown}
+      onContextMenu={(e) => {
+        if ((e.target as HTMLElement).closest('.mind-node, .focus-pill, .find-pill')) return;
+        e.preventDefault();
+        onCanvasContextMenu(e);
+      }}
     >
       {/* Focus Mode Breadcrumb Pill */}
       {hasFocusPill && (
@@ -451,7 +476,8 @@ export const Canvas: React.FC<CanvasProps> = ({
               d={edge.path}
               stroke={edge.color}
               strokeWidth={edge.strokeWidth}
-              className="canvas-edge-path"
+              strokeDasharray={edge.isLinked ? '6 4' : undefined}
+              className={`canvas-edge-path ${edge.isLinked ? 'linked' : ''}`}
             />
           ))}
         </svg>
@@ -464,6 +490,13 @@ export const Canvas: React.FC<CanvasProps> = ({
           const isFilled = n.depth <= 1 && n.resolvedShape !== 'text';
           const isDraggingThis = dragState?.active && dragState.nodeId === n.id;
           const isDropTarget = dragState?.active && dragState.dropTargetId === n.id;
+          const isLinkHead = n.linkRole === 'alias' || n.linkRole === 'source';
+          const isLinkPeerHighlight = Boolean(
+            activeLinkGroupId &&
+              isLinkHead &&
+              n.linkGroupId === activeLinkGroupId &&
+              !isSelected,
+          );
 
           const borderRadius =
             n.resolvedShape === 'pill'
@@ -498,6 +531,7 @@ export const Canvas: React.FC<CanvasProps> = ({
             <div
               key={n.id}
               data-node-id={n.id}
+              data-link-role={n.linkRole}
               className={[
                 'mind-node',
                 depthClass,
@@ -506,13 +540,33 @@ export const Canvas: React.FC<CanvasProps> = ({
                 isMatch ? 'search-match' : '',
                 isDraggingThis ? 'dragging' : '',
                 isDropTarget ? 'drop-target' : '',
+                isLinkHead ? 'is-linked' : '',
+                n.linkRole === 'alias' ? 'is-link-alias' : '',
+                n.linkRole === 'source' ? 'is-link-source' : '',
+                n.linkRole === 'alias-descendant' ? 'is-linked-descendant' : '',
+                isLinkPeerHighlight ? 'link-peer-highlight' : '',
               ]
                 .filter(Boolean)
                 .join(' ')}
               style={nodeStyle}
+              onMouseEnter={() => {
+                if (n.linkGroupId) setHoveredLinkGroupId(n.linkGroupId);
+              }}
+              onMouseLeave={() => {
+                if (n.linkGroupId && hoveredLinkGroupId === n.linkGroupId) {
+                  setHoveredLinkGroupId(null);
+                }
+              }}
+              onContextMenu={(e) => {
+                if (isEditing) return;
+                if ((e.target as HTMLElement).closest('.collapse-badge, .link-badge')) return;
+                e.preventDefault();
+                e.stopPropagation();
+                onNodeContextMenu(e, n);
+              }}
               onMouseDown={(e) => {
                 if (e.button !== 0) return;
-                if ((e.target as HTMLElement).closest('.collapse-badge')) return;
+                if ((e.target as HTMLElement).closest('.collapse-badge, .link-badge')) return;
                 if (isEditing) return;
 
                 e.stopPropagation();
@@ -526,6 +580,7 @@ export const Canvas: React.FC<CanvasProps> = ({
                 if (n.depth > 0) {
                   const initialDrag: DragState = {
                     nodeId: n.id,
+                    realNodeId: n.realNodeId,
                     label: n.node.text || 'Idea',
                     color: n.color,
                     startX: e.clientX,
@@ -541,7 +596,7 @@ export const Canvas: React.FC<CanvasProps> = ({
               }}
               onDoubleClick={(e) => {
                 if (isEditing) return;
-                if ((e.target as HTMLElement).closest('.collapse-badge')) return;
+                if ((e.target as HTMLElement).closest('.collapse-badge, .link-badge')) return;
                 e.stopPropagation();
                 onStartEdit(n.id);
               }}
@@ -627,20 +682,41 @@ export const Canvas: React.FC<CanvasProps> = ({
                 </div>
               )}
 
+              {/* Linked Node Indicator Badge (click to jump to linked peer) */}
+              {isLinkHead && !isEditing && (
+                <button
+                  type="button"
+                  className={`link-badge ${n.linkRole === 'alias' ? 'alias' : 'source'}`}
+                  title={
+                    n.linkRole === 'alias'
+                      ? `Linked copy (${n.linkCount} synced) — click to jump to linked peer`
+                      : `Linked source (${n.linkCount} synced) — click to jump to linked peer`
+                  }
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onJumpToLinkedPeer(n.id);
+                  }}
+                >
+                  <Link2 size={10.5} />
+                  <span>{n.linkCount}</span>
+                </button>
+              )}
+
               {/* Collapse / Expand Toggle Badge */}
               {n.hasChildren && (
                 <button
                   type="button"
-                  className={`collapse-badge ${n.node.collapsed ? 'collapsed' : ''}`}
+                  className={`collapse-badge ${n.collapsed ? 'collapsed' : ''}`}
                   style={getCollapseBadgePosition(n, map.settings.layout)}
-                  title={n.node.collapsed ? 'Expand branch (Space)' : 'Collapse branch (Space)'}
+                  title={n.collapsed ? 'Expand branch (Space)' : 'Collapse branch (Space)'}
                   onMouseDown={(e) => e.stopPropagation()}
                   onClick={(e) => {
                     e.stopPropagation();
                     onToggleCollapse(n.id);
                   }}
                 >
-                  {n.node.collapsed ? n.hiddenCount : '−'}
+                  {n.collapsed ? n.hiddenCount : '−'}
                 </button>
               )}
             </div>

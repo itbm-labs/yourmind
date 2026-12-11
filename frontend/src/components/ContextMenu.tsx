@@ -1,0 +1,416 @@
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import {
+  ArrowLeftRight,
+  ChevronDown,
+  ChevronRight,
+  ClipboardPaste,
+  Command,
+  Copy,
+  CopyPlus,
+  CornerDownRight,
+  Focus,
+  FoldVertical,
+  Link2,
+  Maximize2,
+  Pencil,
+  Plus,
+  RotateCcw,
+  Scissors,
+  Trash2,
+  UnfoldVertical,
+  Unlink,
+} from 'lucide-react';
+import type { NodeLinkRole } from '../state/layoutEngine';
+
+export interface NodeContextMenuState {
+  kind: 'node';
+  x: number;
+  y: number;
+  instanceId: string;
+  label: string;
+  isRootBoundary: boolean;
+  isMapRoot: boolean;
+  hasChildren: boolean;
+  isCollapsed: boolean;
+  isFocused: boolean;
+  linkRole: NodeLinkRole;
+  linkCount: number;
+}
+
+export interface CanvasContextMenuState {
+  kind: 'canvas';
+  x: number;
+  y: number;
+}
+
+export type ContextMenuState = NodeContextMenuState | CanvasContextMenuState;
+
+interface MenuItemDef {
+  id: string;
+  label: string;
+  shortcut?: string;
+  icon: React.ReactNode;
+  disabled?: boolean;
+  danger?: boolean;
+  title?: string;
+  run: () => void;
+}
+
+type MenuRow = MenuItemDef | { sep: true; id: string };
+
+interface ContextMenuProps {
+  menu: ContextMenuState;
+  canPaste: boolean;
+  canPasteLinked: boolean;
+  pasteLinkedHint?: string;
+  copiedLabel?: string;
+  onClose: () => void;
+  onNewChild: (instanceId: string) => void;
+  onNewSibling: (instanceId: string) => void;
+  onRename: (instanceId: string) => void;
+  onCopy: (instanceId: string) => void;
+  onCut: (instanceId: string) => void;
+  onPaste: (targetInstanceId: string) => void;
+  onPasteLinked: (targetInstanceId: string) => void;
+  onDuplicate: (instanceId: string) => void;
+  onToggleCollapse: (instanceId: string) => void;
+  onFocusBranch: (instanceId: string) => void;
+  onJumpToLinkedPeer: (instanceId: string) => void;
+  onUnlinkNode: (instanceId: string) => void;
+  onDelete: (instanceId: string) => void;
+  // Canvas-level actions
+  onFitToScreen: () => void;
+  onResetZoom: () => void;
+  onExpandAll: () => void;
+  onCollapseAll: () => void;
+  onOpenPalette: () => void;
+}
+
+function isMac(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  return /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
+}
+
+export const ContextMenu: React.FC<ContextMenuProps> = ({
+  menu,
+  canPaste,
+  canPasteLinked,
+  pasteLinkedHint,
+  copiedLabel,
+  onClose,
+  onNewChild,
+  onNewSibling,
+  onRename,
+  onCopy,
+  onCut,
+  onPaste,
+  onPasteLinked,
+  onDuplicate,
+  onToggleCollapse,
+  onFocusBranch,
+  onJumpToLinkedPeer,
+  onUnlinkNode,
+  onDelete,
+  onFitToScreen,
+  onResetZoom,
+  onExpandAll,
+  onCollapseAll,
+  onOpenPalette,
+}) => {
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const [pos, setPos] = useState<{ left: number; top: number }>({ left: menu.x, top: menu.y });
+  const [activeIdx, setActiveIdx] = useState<number>(-1);
+
+  const mac = isMac();
+  const mod = mac ? '⌘' : 'Ctrl+';
+  const shift = mac ? '⇧' : 'Shift+';
+  const delKey = mac ? '⌫' : 'Del';
+
+  const rows: MenuRow[] =
+    menu.kind === 'node'
+      ? [
+          {
+            id: 'new-child',
+            label: 'New child',
+            shortcut: 'Tab',
+            icon: <Plus size={14} />,
+            run: () => onNewChild(menu.instanceId),
+          },
+          {
+            id: 'new-sibling',
+            label: 'New sibling',
+            shortcut: 'Return',
+            icon: <CornerDownRight size={14} />,
+            disabled: menu.isRootBoundary,
+            run: () => onNewSibling(menu.instanceId),
+          },
+          {
+            id: 'rename',
+            label: 'Rename',
+            shortcut: 'F2',
+            icon: <Pencil size={14} />,
+            run: () => onRename(menu.instanceId),
+          },
+          { sep: true, id: 'sep-clip' },
+          {
+            id: 'copy',
+            label: 'Copy',
+            shortcut: `${mod}C`,
+            icon: <Copy size={14} />,
+            run: () => onCopy(menu.instanceId),
+          },
+          {
+            id: 'cut',
+            label: 'Cut',
+            shortcut: `${mod}X`,
+            icon: <Scissors size={14} />,
+            disabled: menu.isRootBoundary,
+            run: () => onCut(menu.instanceId),
+          },
+          {
+            id: 'paste',
+            label: copiedLabel ? `Paste “${copiedLabel}”` : 'Paste',
+            shortcut: `${mod}V`,
+            icon: <ClipboardPaste size={14} />,
+            disabled: !canPaste,
+            run: () => onPaste(menu.instanceId),
+          },
+          {
+            id: 'paste-linked',
+            label: copiedLabel ? `Paste linked “${copiedLabel}”` : 'Paste as linked',
+            shortcut: `${mod}${shift}V`,
+            icon: <Link2 size={14} />,
+            disabled: !canPasteLinked,
+            title: !canPasteLinked ? pasteLinkedHint : 'Insert a live symlink copy that stays in sync',
+            run: () => onPasteLinked(menu.instanceId),
+          },
+          {
+            id: 'duplicate',
+            label: 'Duplicate',
+            shortcut: `${mod}D`,
+            icon: <CopyPlus size={14} />,
+            disabled: menu.isRootBoundary,
+            run: () => onDuplicate(menu.instanceId),
+          },
+          ...(menu.linkRole === 'alias' || menu.linkRole === 'source'
+            ? [
+                { sep: true as const, id: 'sep-link' },
+                {
+                  id: 'jump-link',
+                  label: 'Jump to linked copy',
+                  icon: <ArrowLeftRight size={14} />,
+                  run: () => onJumpToLinkedPeer(menu.instanceId),
+                },
+                ...(menu.linkRole === 'alias'
+                  ? [
+                      {
+                        id: 'unlink',
+                        label: 'Unlink (make independent)',
+                        icon: <Unlink size={14} />,
+                        run: () => onUnlinkNode(menu.instanceId),
+                      },
+                    ]
+                  : []),
+              ]
+            : []),
+          { sep: true, id: 'sep-branch' },
+          {
+            id: 'toggle-collapse',
+            label: menu.isCollapsed ? 'Expand branch' : 'Collapse branch',
+            shortcut: 'Space',
+            icon: menu.isCollapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />,
+            disabled: !menu.hasChildren,
+            run: () => onToggleCollapse(menu.instanceId),
+          },
+          {
+            id: 'focus-branch',
+            label: menu.isFocused ? 'Exit focus mode' : 'Focus branch',
+            shortcut: `${mod}.`,
+            icon: <Focus size={14} />,
+            disabled: menu.isMapRoot && !menu.isFocused,
+            run: () => onFocusBranch(menu.instanceId),
+          },
+          { sep: true, id: 'sep-danger' },
+          {
+            id: 'delete',
+            label: menu.linkRole === 'alias' ? 'Remove link' : 'Delete',
+            shortcut: delKey,
+            icon: <Trash2 size={14} />,
+            danger: true,
+            disabled: menu.isRootBoundary,
+            run: () => onDelete(menu.instanceId),
+          },
+        ]
+      : [
+          {
+            id: 'fit-screen',
+            label: 'Fit map to screen',
+            shortcut: `${mod}0`,
+            icon: <Maximize2 size={14} />,
+            run: onFitToScreen,
+          },
+          {
+            id: 'reset-zoom',
+            label: 'Reset zoom (100%)',
+            shortcut: `${mod}1`,
+            icon: <RotateCcw size={14} />,
+            run: onResetZoom,
+          },
+          { sep: true, id: 'sep-all' },
+          {
+            id: 'expand-all',
+            label: 'Expand all branches',
+            icon: <UnfoldVertical size={14} />,
+            run: onExpandAll,
+          },
+          {
+            id: 'collapse-all',
+            label: 'Collapse all branches',
+            icon: <FoldVertical size={14} />,
+            run: onCollapseAll,
+          },
+          { sep: true, id: 'sep-cmd' },
+          {
+            id: 'open-palette',
+            label: 'Command palette…',
+            shortcut: `${mod}K`,
+            icon: <Command size={14} />,
+            run: onOpenPalette,
+          },
+        ];
+
+  const actionableItems = rows.filter((r): r is MenuItemDef => !('sep' in r) && !r.disabled);
+
+  // Clamp position inside the viewport once rendered.
+  useLayoutEffect(() => {
+    const el = menuRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const pad = 10;
+    const maxLeft = Math.max(pad, window.innerWidth - rect.width - pad);
+    const maxTop = Math.max(pad, window.innerHeight - rect.height - pad);
+    setPos({
+      left: Math.min(Math.max(pad, menu.x), maxLeft),
+      top: Math.min(Math.max(pad, menu.y), maxTop),
+    });
+  }, [menu.x, menu.y, menu.kind]);
+
+  // Dismiss on outside click, wheel, blur, or keyboard navigation.
+  useEffect(() => {
+    const handleMouseDown = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        onClose();
+      }
+    };
+    const handleWheel = () => onClose();
+    const handleBlur = () => onClose();
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        e.stopPropagation();
+        setActiveIdx((prev) =>
+          actionableItems.length === 0 ? -1 : (prev + 1) % actionableItems.length,
+        );
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        e.stopPropagation();
+        setActiveIdx((prev) =>
+          actionableItems.length === 0
+            ? -1
+            : prev <= 0
+              ? actionableItems.length - 1
+              : prev - 1,
+        );
+      } else if (e.key === 'Enter' && activeIdx >= 0 && activeIdx < actionableItems.length) {
+        e.preventDefault();
+        e.stopPropagation();
+        const item = actionableItems[activeIdx];
+        onClose();
+        item.run();
+      }
+    };
+
+    window.addEventListener('mousedown', handleMouseDown, true);
+    window.addEventListener('wheel', handleWheel, { passive: true });
+    window.addEventListener('blur', handleBlur);
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => {
+      window.removeEventListener('mousedown', handleMouseDown, true);
+      window.removeEventListener('wheel', handleWheel);
+      window.removeEventListener('blur', handleBlur);
+      window.removeEventListener('keydown', handleKeyDown, true);
+    };
+  }, [onClose, actionableItems, activeIdx]);
+
+  const activeItemId =
+    activeIdx >= 0 && activeIdx < actionableItems.length ? actionableItems[activeIdx].id : null;
+
+  return (
+    <div
+      ref={menuRef}
+      id="node-context-menu"
+      className="context-menu floating-chrome"
+      role="menu"
+      style={{ left: pos.left, top: pos.top }}
+      onContextMenu={(e) => e.preventDefault()}
+    >
+      {menu.kind === 'node' && menu.linkRole !== 'none' && (
+        <div className="context-menu-header">
+          <Link2 size={12} />
+          <span>
+            {menu.linkRole === 'alias'
+              ? `Linked copy · ${menu.linkCount} synced`
+              : menu.linkRole === 'source'
+                ? `Linked source · ${menu.linkCount} synced`
+                : 'Synced inside linked branch'}
+          </span>
+        </div>
+      )}
+
+      {rows.map((row) => {
+        if ('sep' in row) {
+          return <div key={row.id} className="dropdown-sep" role="separator" />;
+        }
+        const isHighlighted = activeItemId === row.id;
+        return (
+          <button
+            key={row.id}
+            type="button"
+            role="menuitem"
+            data-menu-action={row.id}
+            disabled={row.disabled}
+            title={row.title}
+            className={[
+              'context-menu-item',
+              row.danger ? 'danger' : '',
+              isHighlighted ? 'highlighted' : '',
+            ]
+              .filter(Boolean)
+              .join(' ')}
+            onMouseEnter={() => {
+              if (!row.disabled) {
+                const idx = actionableItems.findIndex((a) => a.id === row.id);
+                setActiveIdx(idx);
+              }
+            }}
+            onClick={() => {
+              if (row.disabled) return;
+              onClose();
+              row.run();
+            }}
+          >
+            <span className="context-menu-item-left">
+              {row.icon}
+              <span className="context-menu-label">{row.label}</span>
+            </span>
+            {row.shortcut && <span className="context-menu-shortcut">{row.shortcut}</span>}
+          </button>
+        );
+      })}
+    </div>
+  );
+};

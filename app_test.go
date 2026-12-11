@@ -1,13 +1,18 @@
 package main
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/itbm-labs/yourmind/internal/config"
+	"github.com/itbm-labs/yourmind/internal/update"
 	"github.com/itbm-labs/yourmind/internal/vault"
 	"github.com/wailsapp/wails/v3/pkg/application"
+	"github.com/wailsapp/wails/v3/pkg/updater"
 )
 
 func TestAppServiceLifecycleAndUnreadyDialog(t *testing.T) {
@@ -22,6 +27,9 @@ func TestAppServiceLifecycleAndUnreadyDialog(t *testing.T) {
 	state := app.GetState()
 	if state.RuntimeMode != "desktop" {
 		t.Fatalf("expected runtimeMode desktop, got %q", state.RuntimeMode)
+	}
+	if !state.AutoCheckUpdates {
+		t.Fatalf("expected autoCheckUpdates default true")
 	}
 
 	if err := app.SetColorMode("dark"); err != nil {
@@ -54,6 +62,112 @@ func TestAppServiceLifecycleAndUnreadyDialog(t *testing.T) {
 	}
 }
 
+type appUpdaterStubHost struct{}
+
+func (appUpdaterStubHost) Emit(string, ...any) bool                            { return true }
+func (appUpdaterStubHost) OnEvent(string, func(any)) func()                    { return func() {} }
+func (appUpdaterStubHost) OpenWindow(updater.WindowOptions) updater.WindowHandle { return nil }
+func (appUpdaterStubHost) Quit()                                               {}
+
+func TestAppUpdaterBindingsAndPreferences(t *testing.T) {
+	cfgDir := t.TempDir()
+	store, err := config.NewStore(cfgDir)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	app := NewApp(vault.NewService(store))
+
+	// Before attaching an updater, status falls back cleanly to idle.
+	if st := app.GetUpdateStatus(); st.State != "idle" {
+		t.Fatalf("expected idle before updater attached, got %q", st.State)
+	}
+	if _, err := app.CheckForUpdates(true); err == nil {
+		t.Fatalf("expected error before updater attached")
+	}
+
+	// Stand up a mock GitHub Releases API server.
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/repos/itbm-labs/yourmind/releases/latest" {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"tag_name":     "v0.2.0",
+				"name":         "YourMind v0.2.0",
+				"body":         "Self-updater, linked nodes, and context menu",
+				"html_url":     "https://github.com/itbm-labs/yourmind/releases/tag/v0.2.0",
+				"published_at": "2026-12-11T00:00:00Z",
+				"assets": []map[string]any{
+					{
+						"name":                 "YourMind-0.2.0-darwin-universal.zip",
+						"size":                 1024,
+						"browser_download_url": srv.URL + "/download/YourMind-0.2.0-darwin-universal.zip",
+					},
+				},
+			})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	mgr := update.NewManager(store, update.Options{
+		Repository:     "itbm-labs/yourmind",
+		CurrentVersion: "0.1.0",
+		Platform:       "darwin",
+		Arch:           "arm64",
+		BaseURL:        srv.URL,
+		HTTPClient:     srv.Client(),
+	})
+
+	u := updater.New(appUpdaterStubHost{})
+	var openedURL string
+	if err := mgr.AttachUpdater(
+		u,
+		func(string, func(any)) {},
+		func(string, ...any) bool { return true },
+		func(raw string) error {
+			openedURL = raw
+			return nil
+		},
+	); err != nil {
+		t.Fatalf("AttachUpdater: %v", err)
+	}
+	app.SetUpdater(mgr)
+
+	st, err := app.CheckForUpdates(true)
+	if err != nil {
+		t.Fatalf("CheckForUpdates: %v", err)
+	}
+	if st.State != "available" || st.LatestVersion != "0.2.0" || !st.CanAutoInstall {
+		t.Fatalf("unexpected update status: %+v", st)
+	}
+
+	if err := app.SetAutoCheckUpdates(false); err != nil {
+		t.Fatalf("SetAutoCheckUpdates: %v", err)
+	}
+	if app.GetState().AutoCheckUpdates {
+		t.Fatalf("expected autoCheckUpdates=false after update")
+	}
+
+	if err := app.SkipUpdateVersion("v0.2.0"); err != nil {
+		t.Fatalf("SkipUpdateVersion: %v", err)
+	}
+	if got := app.GetState().SkippedVersion; got != "0.2.0" {
+		t.Fatalf("expected skippedVersion=0.2.0, got %q", got)
+	}
+
+	// Valid GitHub release URL opens cleanly; untrusted URLs are rejected.
+	if err := app.OpenReleaseURL("https://github.com/itbm-labs/yourmind/releases/tag/v0.2.0"); err != nil {
+		t.Fatalf("OpenReleaseURL valid: %v", err)
+	}
+	if openedURL != "https://github.com/itbm-labs/yourmind/releases/tag/v0.2.0" {
+		t.Fatalf("unexpected openedURL: %q", openedURL)
+	}
+	if err := app.OpenReleaseURL("https://evil.example/payload"); err == nil {
+		t.Fatalf("expected untrusted URL to be rejected")
+	}
+}
+
 func TestBuildDarwinMenuOmitsConflictingMenusAndExternalLinks(t *testing.T) {
 	menu := buildDarwinMenu()
 	if menu == nil {
@@ -67,6 +181,9 @@ func TestBuildDarwinMenuOmitsConflictingMenusAndExternalLinks(t *testing.T) {
 	}
 	if menu.FindByLabel("Edit") == nil {
 		t.Fatal("Edit submenu should be present for macOS Cut/Copy/Paste/Select All")
+	}
+	if menu.FindByLabel("Check for Updates…") == nil {
+		t.Fatal("Check for Updates… item should be present in the macOS application menu")
 	}
 	for _, forbidden := range []application.Role{
 		application.Undo,

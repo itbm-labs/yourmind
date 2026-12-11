@@ -1147,3 +1147,121 @@ func TestConcurrentSaveMapUnderRace(t *testing.T) {
 		}
 	}
 }
+
+func TestLinkedNodeValidationAndCycleRejection(t *testing.T) {
+	svc := newTestService(t)
+	vaultDir := filepath.Join(t.TempDir(), "LinksVault")
+	v, err := svc.AddVault(vaultDir, "Links", true, false)
+	if err != nil {
+		t.Fatalf("AddVault: %v", err)
+	}
+
+	created, err := svc.CreateMap(v.ID, "", "Infra", nil)
+	if err != nil {
+		t.Fatalf("CreateMap: %v", err)
+	}
+
+	doc := created.Map
+	doc.Root = &model.Node{
+		ID:   "root",
+		Text: "Infra",
+		Children: []*model.Node{
+			{
+				ID:   "n_servers",
+				Text: "Servers",
+				Children: []*model.Node{
+					{ID: "n_s1", Text: "web-01"},
+					// Illegal ancestor cycle link inside Servers pointing back to Servers.
+					{ID: "n_bad_ancestor", Text: "Loop", LinkTo: "n_servers"},
+				},
+			},
+			{
+				ID:   "n_dr",
+				Text: "DR Plan",
+				Children: []*model.Node{
+					// Valid link to n_servers (with stale children that must be stripped and text refreshed).
+					{
+						ID:       "n_link1",
+						Text:     "Stale Label",
+						LinkTo:   "n_servers",
+						Children: []*model.Node{{ID: "n_stale_child", Text: "Should vanish"}},
+					},
+					// Transitive link chain: n_link2 -> n_link1 -> n_servers (must flatten to n_servers).
+					{ID: "n_link2", Text: "", LinkTo: "n_link1"},
+					// Dangling link to missing node (must be cleared).
+					{ID: "n_dangling", Text: "Orphan", LinkTo: "n_does_not_exist"},
+					// Link to map root (must be cleared).
+					{ID: "n_root_link", Text: "RootRef", LinkTo: "root"},
+				},
+			},
+			{
+				ID:   "n_a",
+				Text: "Group A",
+				Children: []*model.Node{
+					{ID: "n_a_to_b", Text: "Ref B", LinkTo: "n_b"},
+				},
+			},
+			{
+				ID:   "n_b",
+				Text: "Group B",
+				Children: []*model.Node{
+					// Mutual indirect cycle: n_a -> n_a_to_b -> n_b -> n_b_to_a -> n_a.
+					{ID: "n_b_to_a", Text: "Ref A", LinkTo: "n_a"},
+				},
+			},
+		},
+	}
+
+	saved, err := svc.SaveMap(v.ID, created.Path, doc)
+	if err != nil {
+		t.Fatalf("SaveMap: %v", err)
+	}
+
+	find := func(root *model.Node, id string) *model.Node {
+		var walk func(*model.Node) *model.Node
+		walk = func(n *model.Node) *model.Node {
+			if n == nil {
+				return nil
+			}
+			if n.ID == id {
+				return n
+			}
+			for _, c := range n.Children {
+				if hit := walk(c); hit != nil {
+					return hit
+				}
+			}
+			return nil
+		}
+		return walk(root)
+	}
+
+	link1 := find(saved.Root, "n_link1")
+	if link1 == nil || link1.LinkTo != "n_servers" || link1.Text != "Servers" || len(link1.Children) != 0 {
+		t.Fatalf("unexpected n_link1 after normalise: %+v", link1)
+	}
+	link2 := find(saved.Root, "n_link2")
+	if link2 == nil || link2.LinkTo != "n_servers" || link2.Text != "Servers" {
+		t.Fatalf("expected transitive chain n_link2 to flatten to n_servers, got %+v", link2)
+	}
+	if badAnc := find(saved.Root, "n_bad_ancestor"); badAnc == nil || badAnc.LinkTo != "" {
+		t.Fatalf("expected ancestor cycle link cleared, got %+v", badAnc)
+	}
+	if dangling := find(saved.Root, "n_dangling"); dangling == nil || dangling.LinkTo != "" {
+		t.Fatalf("expected dangling link cleared, got %+v", dangling)
+	}
+	if rootLink := find(saved.Root, "n_root_link"); rootLink == nil || rootLink.LinkTo != "" {
+		t.Fatalf("expected root link cleared, got %+v", rootLink)
+	}
+
+	// Mutual indirect cycle: at most one of n_a_to_b / n_b_to_a may survive.
+	aToB := find(saved.Root, "n_a_to_b")
+	bToA := find(saved.Root, "n_b_to_a")
+	if aToB == nil || bToA == nil {
+		t.Fatalf("missing mutual cycle test nodes")
+	}
+	if aToB.LinkTo != "" && bToA.LinkTo != "" {
+		t.Fatalf("mutual indirect cycle must be broken: aToB=%q bToA=%q", aToB.LinkTo, bToA.LinkTo)
+	}
+}
+

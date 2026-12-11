@@ -16,7 +16,7 @@ import {
   getFontCssStack,
   sanitiseHexColor,
 } from './themes';
-import { generateNodeId } from './treeOps';
+import { buildNodeIndex, generateNodeId, sanitiseLinksInTree } from './treeOps';
 
 const MAX_IMPORT_DEPTH = 256;
 const MAX_IMPORT_NODES = 25_000;
@@ -127,7 +127,8 @@ function buildStandaloneSvgWithMetrics(
   const edgesSvg = layout.edges
     .map((e) => {
       const safeColor = sanitiseHexColor(e.color, FALLBACK_COLOR);
-      return `<path d="${escapeXml(e.path)}" fill="none" stroke="${escapeXml(safeColor)}" stroke-width="${escapeNum(e.strokeWidth)}" stroke-linecap="round" stroke-linejoin="round" />`;
+      const dashAttr = e.isLinked ? ' stroke-dasharray="5 3.5"' : '';
+      return `<path d="${escapeXml(e.path)}" fill="none" stroke="${escapeXml(safeColor)}" stroke-width="${escapeNum(e.strokeWidth)}"${dashAttr} stroke-linecap="round" stroke-linejoin="round" />`;
     })
     .join('\n    ');
 
@@ -136,6 +137,7 @@ function buildStandaloneSvgWithMetrics(
       const safeColor = sanitiseHexColor(n.color, FALLBACK_COLOR);
       const isFilled = n.depth <= 1 && n.resolvedShape !== 'text';
       const isTextOnly = n.resolvedShape === 'text';
+      const isLinked = n.linkRole !== 'none';
       const rx =
         n.resolvedShape === 'pill'
           ? n.h / 2
@@ -148,9 +150,12 @@ function buildStandaloneSvgWithMetrics(
       let shapeEl = '';
       if (!isTextOnly) {
         const fill = isFilled ? safeColor : cardBg;
-        const stroke = isFilled ? 'none' : safeColor;
-        const strokeW = isFilled ? 0 : 1.75;
-        shapeEl = `<rect x="${escapeNum(n.x)}" y="${escapeNum(n.y)}" width="${escapeNum(n.w)}" height="${escapeNum(n.h)}" rx="${escapeNum(rx)}" fill="${escapeXml(fill)}" stroke="${escapeXml(stroke)}" stroke-width="${escapeNum(strokeW)}" filter="url(#ym-shadow)" />`;
+        const stroke = isFilled ? (isLinked ? getContrastTextColor(safeColor) : 'none') : safeColor;
+        const strokeW = isFilled ? (isLinked ? 1.75 : 0) : isLinked ? 2 : 1.75;
+        const dashAttr = isLinked ? ' stroke-dasharray="6 3.5"' : '';
+        shapeEl = `<rect x="${escapeNum(n.x)}" y="${escapeNum(n.y)}" width="${escapeNum(n.w)}" height="${escapeNum(n.h)}" rx="${escapeNum(rx)}" fill="${escapeXml(fill)}" stroke="${escapeXml(stroke)}" stroke-width="${escapeNum(strokeW)}"${dashAttr} filter="url(#ym-shadow)" />`;
+      } else if (isLinked) {
+        shapeEl = `<rect x="${escapeNum(n.x)}" y="${escapeNum(n.y)}" width="${escapeNum(n.w)}" height="${escapeNum(n.h)}" rx="8" fill="none" stroke="${escapeXml(safeColor)}" stroke-width="1.5" stroke-dasharray="5 3.5" />`;
       }
 
       const textFill = isFilled ? getContrastTextColor(safeColor) : cardText;
@@ -302,15 +307,18 @@ export async function exportAsPng(map: MindMap, options: ExportVisualOptions): P
 
 export function exportAsMarkdown(map: MindMap): void {
   const lines: string[] = [];
-  const visited = new Set<MindNode>();
+  const index = buildNodeIndex(map.root);
+  const activeCanonical = new Set<string>();
 
   const walk = (node: MindNode, depth: number) => {
-    if (!node || typeof node !== 'object' || visited.has(node) || depth > MAX_IMPORT_DEPTH) {
+    if (!node || typeof node !== 'object' || depth > MAX_IMPORT_DEPTH) {
       return;
     }
-    visited.add(node);
-    const rawText = typeof node.text === 'string' ? node.text : '';
-    const label = rawText.replace(/\n+/g, ' ').trim() || 'Untitled';
+    const isAlias = Boolean(node.linkTo && index.has(node.linkTo));
+    const canonical = isAlias ? index.get(node.linkTo!)! : node;
+    const rawText = typeof canonical.text === 'string' ? canonical.text : '';
+    const baseLabel = rawText.replace(/\n+/g, ' ').trim() || 'Untitled';
+    const label = isAlias ? `${baseLabel} (linked)` : baseLabel;
     if (depth === 0) {
       lines.push(`# ${label}`, '');
     } else if (depth === 1) {
@@ -319,9 +327,13 @@ export function exportAsMarkdown(map: MindMap): void {
       const indent = '  '.repeat(depth - 2);
       lines.push(`${indent}- ${label}`);
     }
-    const children = Array.isArray(node.children) ? node.children : [];
-    for (const child of children) {
-      walk(child, depth + 1);
+    if (!activeCanonical.has(canonical.id)) {
+      activeCanonical.add(canonical.id);
+      const children = Array.isArray(canonical.children) ? canonical.children : [];
+      for (const child of children) {
+        walk(child, depth + 1);
+      }
+      activeCanonical.delete(canonical.id);
     }
     if (depth === 1) lines.push('');
   };
@@ -549,7 +561,7 @@ export function normaliseMindMap(raw: unknown, fallbackTitle = 'Untitled map'): 
 
     const rec = rawNode as Record<string, unknown>;
     let id = typeof rec.id === 'string' ? rec.id.trim() : '';
-    if (!id || seenIds.has(id)) {
+    if (!id || id.includes('::') || seenIds.has(id)) {
       if (depth === 0 && !seenIds.has('root')) {
         id = 'root';
       } else {
@@ -568,6 +580,8 @@ export function normaliseMindMap(raw: unknown, fallbackTitle = 'Untitled map'): 
         ? (rec.shape as NodeShape)
         : undefined;
     const collapsed = rec.collapsed === true ? true : undefined;
+    const rawLinkTo = typeof rec.linkTo === 'string' ? rec.linkTo.trim() : '';
+    const linkTo = depth > 0 && rawLinkTo && !rawLinkTo.includes('::') ? rawLinkTo : undefined;
 
     const children: MindNode[] = [];
     if (depth < MAX_IMPORT_DEPTH && Array.isArray(rec.children)) {
@@ -587,14 +601,16 @@ export function normaliseMindMap(raw: unknown, fallbackTitle = 'Untitled map'): 
       ...(color ? { color } : {}),
       ...(shape ? { shape } : {}),
       ...(collapsed ? { collapsed } : {}),
+      ...(linkTo ? { linkTo } : {}),
       children,
     };
   };
 
-  const root = normaliseNode(obj.root, 0);
-  if (!root) {
+  const rawRoot = normaliseNode(obj.root, 0);
+  if (!rawRoot) {
     throw new Error('File does not appear to be a valid YourMind (.ymind.json) mind map');
   }
+  const root = sanitiseLinksInTree(rawRoot);
 
   const now = new Date().toISOString();
   const safeFallback =

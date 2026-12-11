@@ -13,27 +13,30 @@ const GROUPS = [
       { label: 'Add sibling below (or chain sibling whilst typing)', keys: ['Return'] },
       { label: 'Add sibling above', keys: ['Shift', 'Return'] },
       { label: 'New line whilst typing inside a node', keys: ['Shift', 'Return'] },
-      { label: 'Edit selected node', keys: ['F2'] },
+      { label: 'Edit / rename selected node', keys: ['F2'] },
       { label: 'Cancel editing / discard new node', keys: ['Esc'] },
       { label: 'Duplicate branch', keys: ['Ctrl', 'D'] },
-      { label: 'Delete selected branch', keys: ['Del'] },
+      { label: 'Delete selected branch (or remove link)', keys: ['Del'] },
     ],
   },
   {
-    title: 'Navigation & structure',
+    title: 'Clipboard & linked nodes',
     items: [
+      { label: 'Copy selected node & subtree', keys: ['Ctrl', 'C'] },
+      { label: 'Cut selected node & subtree', keys: ['Ctrl', 'X'] },
+      { label: 'Paste as independent child copy', keys: ['Ctrl', 'V'] },
+      { label: 'Paste as linked copy (live symlink)', keys: ['Ctrl', 'Shift', 'V'] },
       { label: 'Move between neighbours', keys: ['←', '↑', '↓', '→'] },
-      { label: 'Jump to central idea', keys: ['Home'] },
       { label: 'Collapse or expand branch', keys: ['Space'] },
       { label: 'Move node up / down among siblings', keys: ['Alt', '↑ / ↓'] },
       { label: 'Indent / outdent node', keys: ['Alt', '→ / ←'] },
-      { label: 'Undo / Redo', keys: ['Ctrl', 'Z'] },
     ],
   },
   {
     title: 'Views & canvas',
     items: [
-      { label: 'Command palette (maps, layouts, themes)', keys: ['Ctrl', 'K'] },
+      { label: 'Undo / Redo', keys: ['Ctrl', 'Z'] },
+      { label: 'Command palette (maps, layouts, updates)', keys: ['Ctrl', 'K'] },
       { label: 'Find in current map', keys: ['Ctrl', 'F'] },
       { label: 'Focus selected branch', keys: ['Ctrl', '.'] },
       { label: 'Toggle vault sidebar', keys: ['Ctrl', 'B'] },
@@ -44,6 +47,7 @@ const GROUPS = [
   {
     title: 'Zoom & files',
     items: [
+      { label: 'Jump to central idea', keys: ['Home'] },
       { label: 'Fit map to screen', keys: ['Ctrl', '0'] },
       { label: 'Reset zoom to 100%', keys: ['Ctrl', '1'] },
       { label: 'Zoom in / out', keys: ['Ctrl', '+ / -'] },
@@ -84,7 +88,7 @@ export const ShortcutsModal: React.FC<ShortcutsModalProps> = ({ onClose }) => {
             ))}
           </div>
           <p className="section-hint" style={{ marginTop: 4 }}>
-            Tip: On macOS, use <kbd>⌘</kbd> in place of <kbd>Ctrl</kbd>. You can also start typing any character while a node is selected to rename it immediately.
+            Tip: On macOS, use <kbd>⌘</kbd> in place of <kbd>Ctrl</kbd>. Right-click any node for quick actions, or start typing whilst a node is selected to rename it immediately.
           </p>
         </div>
       </div>

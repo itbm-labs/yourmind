@@ -55,12 +55,14 @@ jobs:
           npx tsc -b
 
   build-macos-dmg:
-    name: Build macOS Universal DMG
+    name: Build macOS Universal DMG & Update Archive
     needs: test
     runs-on: macos-latest
     outputs:
       dmg_name: ${{ steps.meta.outputs.dmg_name }}
+      zip_name: ${{ steps.meta.outputs.zip_name }}
       checksum_name: ${{ steps.meta.outputs.checksum_name }}
+      checksums_file: ${{ steps.meta.outputs.checksums_file }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -98,33 +100,42 @@ jobs:
             CANDIDATE_VER="${RAW_VER%%[-+]*}"
             if [[ "${CANDIDATE_VER}" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]]; then
               APP_VERSION="${CANDIDATE_VER}"
+              GO_VERSION="${RAW_VER}"
             else
               APP_VERSION="0.0.0"
+              GO_VERSION="0.0.0-dev"
             fi
             BUILD_NUMBER="${APP_VERSION}.${RUN_NUMBER}"
             RETENTION_DAYS="30"
           elif [[ "${EVENT_NAME}" == "pull_request" ]]; then
             LABEL="pr-${PR_NUMBER}-${SHORT_SHA}"
             APP_VERSION="0.0.0"
+            GO_VERSION="0.0.0-dev"
             BUILD_NUMBER="${RUN_NUMBER}"
             RETENTION_DAYS="14"
           else
             SAFE_BRANCH="$(printf '%s' "${REF_NAME}" | tr -cs 'A-Za-z0-9._-' '-' | sed 's/^-//; s/-$//')"
             LABEL="${SAFE_BRANCH}-${SHORT_SHA}"
             APP_VERSION="0.0.0"
+            GO_VERSION="0.0.0-dev"
             BUILD_NUMBER="${RUN_NUMBER}"
             RETENTION_DAYS="30"
           fi
 
           DMG_NAME="YourMind-${LABEL}-darwin-universal.dmg"
+          ZIP_NAME="YourMind-${LABEL}-darwin-universal.zip"
           CHECKSUM_NAME="${DMG_NAME}.sha256"
+          CHECKSUMS_FILE="checksums.txt"
 
           {
             echo "label=${LABEL}"
             echo "app_version=${APP_VERSION}"
+            echo "go_version=${GO_VERSION}"
             echo "build_number=${BUILD_NUMBER}"
             echo "dmg_name=${DMG_NAME}"
+            echo "zip_name=${ZIP_NAME}"
             echo "checksum_name=${CHECKSUM_NAME}"
+            echo "checksums_file=${CHECKSUMS_FILE}"
             echo "retention_days=${RETENTION_DAYS}"
           } >> "${GITHUB_OUTPUT}"
 
@@ -147,18 +158,22 @@ jobs:
 
       - name: Build universal macOS app
         shell: bash
+        env:
+          GO_VERSION: ${{ steps.meta.outputs.go_version }}
         run: |
           set -euo pipefail
-          wails3 task darwin:package:universal
+          wails3 task darwin:package:universal APP_VERSION="${GO_VERSION}"
           ARCHS="$(lipo -archs bin/YourMind.app/Contents/MacOS/YourMind)"
           echo "Built universal binary architectures: ${ARCHS}"
           grep -qw "x86_64" <<< "${ARCHS}"
           grep -qw "arm64" <<< "${ARCHS}"
 
-      - name: Package macOS DMG
+      - name: Package macOS DMG and self-updater ZIP
         shell: bash
         env:
           DMG_NAME: ${{ steps.meta.outputs.dmg_name }}
+          ZIP_NAME: ${{ steps.meta.outputs.zip_name }}
+          CHECKSUMS_FILE: ${{ steps.meta.outputs.checksums_file }}
           APP_VERSION: ${{ steps.meta.outputs.app_version }}
           BUILD_NUMBER: ${{ steps.meta.outputs.build_number }}
         run: |
@@ -166,6 +181,8 @@ jobs:
           ./scripts/package-dmg.sh \
             --app "bin/YourMind.app" \
             --output "bin/${DMG_NAME}" \
+            --zip-output "bin/${ZIP_NAME}" \
+            --checksums-output "bin/${CHECKSUMS_FILE}" \
             --volname "YourMind" \
             --version "${APP_VERSION}" \
             --build-number "${BUILD_NUMBER}"
@@ -178,10 +195,26 @@ jobs:
           if-no-files-found: error
           retention-days: ${{ steps.meta.outputs.retention_days }}
 
+      - name: Upload macOS self-updater ZIP artefact
+        uses: actions/upload-artifact@v7
+        with:
+          path: bin/${{ steps.meta.outputs.zip_name }}
+          archive: false
+          if-no-files-found: error
+          retention-days: ${{ steps.meta.outputs.retention_days }}
+
       - name: Upload DMG SHA-256 checksum artefact
         uses: actions/upload-artifact@v7
         with:
           path: bin/${{ steps.meta.outputs.checksum_name }}
+          archive: false
+          if-no-files-found: error
+          retention-days: ${{ steps.meta.outputs.retention_days }}
+
+      - name: Upload combined checksums.txt artefact
+        uses: actions/upload-artifact@v7
+        with:
+          path: bin/${{ steps.meta.outputs.checksums_file }}
           archive: false
           if-no-files-found: error
           retention-days: ${{ steps.meta.outputs.retention_days }}
@@ -200,17 +233,32 @@ jobs:
           name: ${{ needs.build-macos-dmg.outputs.dmg_name }}
           path: release-assets
 
+      - name: Download self-updater ZIP artefact
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.build-macos-dmg.outputs.zip_name }}
+          path: release-assets
+
       - name: Download SHA-256 checksum artefact
         uses: actions/download-artifact@v8
         with:
           name: ${{ needs.build-macos-dmg.outputs.checksum_name }}
           path: release-assets
 
-      - name: Verify SHA-256 checksum
+      - name: Download combined checksums.txt artefact
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.build-macos-dmg.outputs.checksums_file }}
+          path: release-assets
+
+      - name: Verify SHA-256 checksums
         working-directory: release-assets
         env:
           CHECKSUM_NAME: ${{ needs.build-macos-dmg.outputs.checksum_name }}
-        run: sha256sum -c "${CHECKSUM_NAME}"
+          CHECKSUMS_FILE: ${{ needs.build-macos-dmg.outputs.checksums_file }}
+        run: |
+          sha256sum -c "${CHECKSUM_NAME}"
+          sha256sum -c "${CHECKSUMS_FILE}"
 
       - name: Create or update GitHub Release
         shell: bash
@@ -219,7 +267,9 @@ jobs:
           GITHUB_REPOSITORY: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
           DMG_NAME: ${{ needs.build-macos-dmg.outputs.dmg_name }}
+          ZIP_NAME: ${{ needs.build-macos-dmg.outputs.zip_name }}
           CHECKSUM_NAME: ${{ needs.build-macos-dmg.outputs.checksum_name }}
+          CHECKSUMS_FILE: ${{ needs.build-macos-dmg.outputs.checksums_file }}
         run: |
           set -euo pipefail
 
@@ -233,6 +283,8 @@ jobs:
 
           Download \`${DMG_NAME}\` (Universal binary for Apple Silicon and Intel Macs), open the disk image, and drag **YourMind.app** into **Applications**.
 
+          Existing installations can also update directly in-app via **Check for Updates…** (powered by Wails v3 using \`${ZIP_NAME}\` and \`${CHECKSUMS_FILE}\`).
+
           > **Note:** Builds are currently ad-hoc signed rather than Apple notarised. On first launch, macOS Gatekeeper may block the app — right-click **YourMind.app** → **Open** (or run \`xattr -cr /Applications/YourMind.app\`).
           EOF
           )"
@@ -240,13 +292,17 @@ jobs:
           if gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
             gh release upload "${TAG}" \
               "release-assets/${DMG_NAME}" \
+              "release-assets/${ZIP_NAME}" \
               "release-assets/${CHECKSUM_NAME}" \
+              "release-assets/${CHECKSUMS_FILE}" \
               --repo "${GITHUB_REPOSITORY}" \
               --clobber
           else
             gh release create "${TAG}" \
               "release-assets/${DMG_NAME}" \
+              "release-assets/${ZIP_NAME}" \
               "release-assets/${CHECKSUM_NAME}" \
+              "release-assets/${CHECKSUMS_FILE}" \
               --repo "${GITHUB_REPOSITORY}" \
               --verify-tag \
               --title "YourMind ${TAG}" \

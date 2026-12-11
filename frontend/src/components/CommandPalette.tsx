@@ -1,8 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowUpCircle,
   Download,
   FilePlus,
   Focus,
+  FoldVertical,
   FolderOpen,
   GitBranch,
   HelpCircle,
@@ -12,6 +14,7 @@ import {
   PanelLeft,
   PanelRight,
   Search,
+  UnfoldVertical,
 } from 'lucide-react';
 import type { LayoutType, ThemeId, TreeEntry } from '../types/mindmap';
 import { COLOR_THEMES } from '../state/themes';
@@ -39,12 +42,15 @@ interface CommandPaletteProps {
   onCycleColorMode: () => void;
   onFitToScreen: () => void;
   onToggleFocus: () => void;
+  onExpandAll: () => void;
+  onCollapseAll: () => void;
   onToggleOutline: () => void;
   onToggleSidebar: () => void;
   onToggleInspector: () => void;
   onOpenExport: () => void;
   onOpenVaultModal: () => void;
   onOpenShortcuts: () => void;
+  onOpenUpdates: () => void;
 }
 
 function flattenMaps(entries: TreeEntry[]): TreeEntry[] {
@@ -71,12 +77,15 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onCycleColorMode,
   onFitToScreen,
   onToggleFocus,
+  onExpandAll,
+  onCollapseAll,
   onToggleOutline,
   onToggleSidebar,
   onToggleInspector,
   onOpenExport,
   onOpenVaultModal,
   onOpenShortcuts,
+  onOpenUpdates,
 }) => {
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
@@ -138,6 +147,20 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           shortcut: 'Ctrl+.',
           icon: <Focus size={14} />,
           run: onToggleFocus,
+        },
+        {
+          id: 'cmd:expand-all',
+          group: 'View & navigation',
+          label: 'Expand all branches',
+          icon: <UnfoldVertical size={14} />,
+          run: onExpandAll,
+        },
+        {
+          id: 'cmd:collapse-all',
+          group: 'View & navigation',
+          label: 'Collapse all branches',
+          icon: <FoldVertical size={14} />,
+          run: onCollapseAll,
         },
         {
           id: 'cmd:outline',
@@ -213,6 +236,13 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         run: onCycleColorMode,
       },
       {
+        id: 'cmd:updates',
+        group: 'Help',
+        label: 'Check for updates…',
+        icon: <ArrowUpCircle size={14} />,
+        run: onOpenUpdates,
+      },
+      {
         id: 'cmd:shortcuts',
         group: 'Help',
         label: 'Show keyboard shortcuts',
@@ -232,6 +262,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     onOpenVaultModal,
     onFitToScreen,
     onToggleFocus,
+    onExpandAll,
+    onCollapseAll,
     onToggleOutline,
     onToggleSidebar,
     onToggleInspector,
@@ -239,6 +271,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     onChangeLayout,
     onChangeTheme,
     onCycleColorMode,
+    onOpenUpdates,
     onOpenShortcuts,
   ]);
 

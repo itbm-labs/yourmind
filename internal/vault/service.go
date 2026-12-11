@@ -19,6 +19,7 @@ import (
 
 	"github.com/itbm-labs/yourmind/internal/config"
 	"github.com/itbm-labs/yourmind/internal/model"
+	"github.com/itbm-labs/yourmind/internal/version"
 )
 
 const (
@@ -73,12 +74,15 @@ func (s *Service) GetState() model.AppState {
 	}
 	homeDir, _ := os.UserHomeDir()
 	return model.AppState{
-		Vaults:        vaults,
-		ActiveVaultID: cfg.ActiveVaultID,
-		LastMapPath:   cfg.LastMapByVault[cfg.ActiveVaultID],
-		ColorMode:     cfg.ColorMode,
-		RuntimeMode:   "desktop",
-		HomeDir:       homeDir,
+		Vaults:           vaults,
+		ActiveVaultID:    cfg.ActiveVaultID,
+		LastMapPath:      cfg.LastMapByVault[cfg.ActiveVaultID],
+		ColorMode:        cfg.ColorMode,
+		RuntimeMode:      "desktop",
+		HomeDir:          homeDir,
+		AppVersion:       version.Current(),
+		AutoCheckUpdates: cfg.AutoCheckUpdatesEnabled(),
+		SkippedVersion:   cfg.SkippedVersion,
 	}
 }
 
@@ -1343,8 +1347,121 @@ func normaliseMindMap(doc model.MindMap, fallbackTitle string, rejectNilRoot boo
 	if err != nil {
 		return model.MindMap{}, err
 	}
+	sanitiseNodeLinks(cleanRoot)
 	doc.Root = cleanRoot
 	return doc, nil
+}
+
+// sanitiseNodeLinks validates all LinkTo symlink references in root:
+//   - resolves transitive chains (a -> b -> c becomes a -> c)
+//   - strips links targeting non-existent nodes, the root node, self, or any ancestor
+//   - rejects links that would introduce a cycle across parent-child + link edges
+//   - clears stored Children on valid link nodes (children mirror the canonical target)
+//     and refreshes the cached Text label from the canonical target
+func sanitiseNodeLinks(root *model.Node) {
+	if root == nil {
+		return
+	}
+	byID := make(map[string]*model.Node)
+	order := make([]*model.Node, 0)
+	var index func(n *model.Node)
+	index = func(n *model.Node) {
+		if n == nil {
+			return
+		}
+		byID[n.ID] = n
+		order = append(order, n)
+		for _, child := range n.Children {
+			index(child)
+		}
+	}
+	index(root)
+
+	// Root cannot itself be a linked alias.
+	root.LinkTo = ""
+
+	// Snapshot original LinkTo values before clearing so chain resolution sees every link regardless of traversal order.
+	origLinks := make(map[string]string)
+	for _, n := range order {
+		if n.ID != root.ID && n.LinkTo != "" {
+			origLinks[n.ID] = n.LinkTo
+		}
+		n.LinkTo = ""
+	}
+	if len(origLinks) == 0 {
+		return
+	}
+
+	// Collect candidate canonical targets, flattening link chains safely.
+	rawTargets := make(map[string]string, len(origLinks))
+	for _, n := range order {
+		start, hasLink := origLinks[n.ID]
+		if !hasLink {
+			continue
+		}
+		cur := start
+		seen := map[string]struct{}{n.ID: {}}
+		for {
+			if _, loop := seen[cur]; loop {
+				cur = ""
+				break
+			}
+			seen[cur] = struct{}{}
+			target, ok := byID[cur]
+			if !ok || target.ID == root.ID {
+				cur = ""
+				break
+			}
+			next, isLink := origLinks[target.ID]
+			if !isLink {
+				break
+			}
+			cur = next
+		}
+		rawTargets[n.ID] = cur
+	}
+
+	// Accept links greedily only when target cannot reach node via children or accepted links.
+	var canReach func(fromID, goalID string, visited map[string]struct{}) bool
+	canReach = func(fromID, goalID string, visited map[string]struct{}) bool {
+		if fromID == goalID {
+			return true
+		}
+		if _, seen := visited[fromID]; seen {
+			return false
+		}
+		visited[fromID] = struct{}{}
+		node, ok := byID[fromID]
+		if !ok {
+			return false
+		}
+		if node.LinkTo != "" {
+			return canReach(node.LinkTo, goalID, visited)
+		}
+		for _, child := range node.Children {
+			if canReach(child.ID, goalID, visited) {
+				return true
+			}
+		}
+		return false
+	}
+
+	for _, n := range order {
+		targetID := rawTargets[n.ID]
+		if targetID == "" {
+			continue
+		}
+		target, ok := byID[targetID]
+		if !ok || target.ID == n.ID || target.LinkTo != "" {
+			continue
+		}
+		if canReach(target.ID, n.ID, make(map[string]struct{})) {
+			continue
+		}
+		n.LinkTo = target.ID
+		n.Text = target.Text
+		n.Children = nil
+	}
 }
 
 func normaliseSettings(s *model.MapSettings) {
@@ -1405,13 +1522,13 @@ func cloneAndValidateNode(node *model.Node, depth int, count *int, seenIDs map[s
 	}
 
 	id := strings.TrimSpace(node.ID)
-	if id == "" {
+	if id == "" || strings.Contains(id, "::") {
 		if depth == 0 {
 			if _, used := seenIDs["root"]; !used {
 				id = "root"
 			}
 		}
-		if id == "" {
+		if id == "" || strings.Contains(id, "::") {
 			id = nextUniqueNodeID(seenIDs)
 		}
 	} else if _, dup := seenIDs[id]; dup {
@@ -1436,6 +1553,11 @@ func cloneAndValidateNode(node *model.Node, depth int, count *int, seenIDs map[s
 	case "", "auto", "pill", "round", "box", "text":
 	default:
 		shape = ""
+	}
+
+	linkTo := strings.TrimSpace(node.LinkTo)
+	if depth == 0 || strings.Contains(linkTo, "::") {
+		linkTo = ""
 	}
 
 	var cleanChildren []*model.Node
@@ -1463,6 +1585,7 @@ func cloneAndValidateNode(node *model.Node, depth int, count *int, seenIDs map[s
 		Color:     color,
 		Shape:     shape,
 		Collapsed: node.Collapsed,
+		LinkTo:    linkTo,
 		Children:  cleanChildren,
 	}, nil
 }

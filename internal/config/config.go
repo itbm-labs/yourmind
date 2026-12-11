@@ -108,11 +108,18 @@ func normaliseAppConfig(cfg *model.AppConfig) {
 }
 
 func cloneAppConfig(src model.AppConfig) model.AppConfig {
+	var autoCheck *bool
+	if src.AutoCheckUpdates != nil {
+		v := *src.AutoCheckUpdates
+		autoCheck = &v
+	}
 	cp := model.AppConfig{
-		Vaults:         make([]model.VaultInfo, len(src.Vaults)),
-		ActiveVaultID:  src.ActiveVaultID,
-		LastMapByVault: make(map[string]string, len(src.LastMapByVault)),
-		ColorMode:      src.ColorMode,
+		Vaults:           make([]model.VaultInfo, len(src.Vaults)),
+		ActiveVaultID:    src.ActiveVaultID,
+		LastMapByVault:   make(map[string]string, len(src.LastMapByVault)),
+		ColorMode:        src.ColorMode,
+		AutoCheckUpdates: autoCheck,
+		SkippedVersion:   src.SkippedVersion,
 	}
 	copy(cp.Vaults, src.Vaults)
 	for k, v := range src.LastMapByVault {

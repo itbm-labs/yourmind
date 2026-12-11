@@ -7,7 +7,11 @@ import type {
   NodeShape,
 } from '../types/mindmap';
 import { getActivePalette, getFontCssStack, sanitiseHexColor } from './themes';
-import { countDescendants } from './treeOps';
+import {
+  LINK_INSTANCE_SEP,
+  buildNodeIndex,
+  countExpandedDescendants,
+} from './treeOps';
 
 const MAX_LAYOUT_DEPTH = 256;
 const MAX_LAYOUT_NODES = 25_000;
@@ -24,9 +28,17 @@ const VALID_LAYOUTS = new Set<LayoutType>([
 
 const VALID_SHAPES = new Set<Exclude<NodeShape, 'auto'>>(['pill', 'round', 'box', 'text']);
 
+export type NodeLinkRole = 'none' | 'source' | 'alias' | 'alias-descendant';
+
 export interface PositionedNode {
   node: MindNode;
   id: string;
+  realNodeId: string;
+  canonicalId: string;
+  linkRole: NodeLinkRole;
+  linkGroupId: string | null;
+  linkCount: number;
+  collapsed: boolean;
   parentId: string | null;
   depth: number;
   side: 'left' | 'right' | 'center';
@@ -52,6 +64,7 @@ export interface PositionedEdge {
   color: string;
   path: string;
   strokeWidth: number;
+  isLinked: boolean;
 }
 
 export interface LayoutBounds {
@@ -132,11 +145,16 @@ function breakLongWord(
   return chunks;
 }
 
-function measureNodeBox(node: MindNode, depth: number, font: FontFamily): MeasuredBox {
+function measureNodeBox(
+  node: MindNode,
+  depth: number,
+  font: FontFamily,
+  hasLinkBadge = false,
+): MeasuredBox {
   const fontSize = depth === 0 ? 18 : depth === 1 ? 14.5 : 13.5;
   const fontWeight = depth === 0 ? 700 : depth === 1 ? 600 : 500;
   const lineHeight = Math.round(fontSize * 1.38);
-  const padX = depth === 0 ? 26 : depth === 1 ? 20 : 14;
+  const padX = (depth === 0 ? 26 : depth === 1 ? 20 : 14) + (hasLinkBadge ? 10 : 0);
   const padY = depth === 0 ? 14 : depth === 1 ? 10 : 8;
   const maxTextW = depth === 0 ? 250 : 220;
   const minW = depth === 0 ? 128 : depth === 1 ? 82 : 66;
@@ -209,6 +227,12 @@ function measureNodeBox(node: MindNode, depth: number, font: FontFamily): Measur
 interface InternalNode {
   node: MindNode;
   id: string;
+  realNodeId: string;
+  canonicalId: string;
+  linkRole: NodeLinkRole;
+  linkGroupId: string | null;
+  linkCount: number;
+  collapsed: boolean;
   parentId: string | null;
   depth: number;
   side: 'left' | 'right' | 'center';
@@ -229,83 +253,175 @@ function buildInternalTree(
   settings: MapSettings,
   isDark: boolean,
   resolvedLayout: LayoutType,
+  fullRoot: MindNode = root,
 ): InternalNode {
   const palette = getActivePalette(settings, isDark);
   const fallbackColor = sanitiseHexColor(palette[0], FALLBACK_COLOR) || FALLBACK_COLOR;
-  const rootColor = sanitiseHexColor(root?.color, fallbackColor);
-  const visited = new Set<MindNode>();
+  const nodeIndex = buildNodeIndex(fullRoot);
+
+  // Count incoming aliases per canonical source node across the full map.
+  const aliasCounts = new Map<string, number>();
+  for (const n of nodeIndex.values()) {
+    if (n.linkTo && nodeIndex.has(n.linkTo)) {
+      aliasCounts.set(n.linkTo, (aliasCounts.get(n.linkTo) ?? 0) + 1);
+    }
+  }
+
+  const rootCanonical = root?.linkTo ? nodeIndex.get(root.linkTo) ?? root : root;
+  const rootColor = sanitiseHexColor(root?.color || rootCanonical?.color, fallbackColor);
+  const canonicalAncestors = new Set<string>();
   let nodeCount = 0;
 
   const build = (
     node: MindNode,
+    instanceId: string,
     parentId: string | null,
     depth: number,
     inheritedColor: string,
     side: 'left' | 'right' | 'center',
     branchIndex: number,
+    insideAlias: boolean,
+    enclosingGroupId: string | null,
   ): InternalNode => {
-    visited.add(node);
     nodeCount++;
 
-    const safeId =
+    const realNodeId =
       typeof node.id === 'string' && node.id.length > 0 ? node.id : `node_${nodeCount}`;
+    const isDirectAlias = Boolean(node.linkTo && nodeIndex.has(node.linkTo));
+    const canonicalNode = isDirectAlias ? nodeIndex.get(node.linkTo!)! : node;
+    const canonicalId =
+      typeof canonicalNode.id === 'string' && canonicalNode.id.length > 0
+        ? canonicalNode.id
+        : realNodeId;
 
+    const incomingAliases = aliasCounts.get(canonicalId) ?? 0;
+    let linkRole: NodeLinkRole = 'none';
+    if (isDirectAlias) {
+      linkRole = 'alias';
+    } else if (insideAlias) {
+      linkRole = 'alias-descendant';
+    } else if (incomingAliases > 0) {
+      linkRole = 'source';
+    }
+
+    const linkGroupId =
+      linkRole === 'alias' || linkRole === 'source'
+        ? canonicalId
+        : insideAlias
+          ? incomingAliases > 0
+            ? canonicalId
+            : enclosingGroupId
+          : null;
+    const linkCount =
+      linkRole === 'alias' || linkRole === 'source' ? 1 + incomingAliases : 0;
+
+    const effectiveColorOverride = node.color || canonicalNode.color;
     let color = inheritedColor;
     if (depth === 0) {
-      color = sanitiseHexColor(node.color, rootColor);
+      color = sanitiseHexColor(effectiveColorOverride, rootColor);
     } else if (depth === 1) {
       const branchDefault = sanitiseHexColor(
         palette[branchIndex % palette.length],
         fallbackColor,
       );
-      color = sanitiseHexColor(node.color, branchDefault);
+      color = sanitiseHexColor(effectiveColorOverride, branchDefault);
     } else {
-      color = sanitiseHexColor(node.color, inheritedColor);
+      color = sanitiseHexColor(effectiveColorOverride, inheritedColor);
     }
 
-    const rawChildren = Array.isArray(node.children)
-      ? node.children.filter((c): c is MindNode => Boolean(c && typeof c === 'object'))
-      : [];
+    const displayNode: MindNode = {
+      ...canonicalNode,
+      id: realNodeId,
+      side: node.side,
+      color: effectiveColorOverride,
+      shape: node.shape || canonicalNode.shape,
+      collapsed: node.collapsed,
+      ...(isDirectAlias ? { linkTo: node.linkTo } : {}),
+    };
+
+    const isCycle = canonicalAncestors.has(canonicalId);
+    const rawChildren =
+      !isCycle && Array.isArray(canonicalNode.children)
+        ? canonicalNode.children.filter((c): c is MindNode => Boolean(c && typeof c === 'object'))
+        : [];
     const hasChildren = rawChildren.length > 0;
     const isCollapsed = Boolean(node.collapsed && hasChildren);
     const visibleChildren = isCollapsed || depth >= MAX_LAYOUT_DEPTH ? [] : rawChildren;
 
     const children: InternalNode[] = [];
-    for (let idx = 0; idx < visibleChildren.length; idx++) {
-      if (nodeCount >= MAX_LAYOUT_NODES) break;
-      const child = visibleChildren[idx];
-      if (visited.has(child)) continue;
+    if (visibleChildren.length > 0) {
+      canonicalAncestors.add(canonicalId);
+      const nextInsideAlias = insideAlias || isDirectAlias;
+      const nextGroupId = isDirectAlias ? canonicalId : enclosingGroupId;
 
-      let childSide = side;
-      if (depth === 0) {
-        if (resolvedLayout === 'right-tree') childSide = 'right';
-        else if (resolvedLayout === 'left-tree') childSide = 'left';
-        else if (resolvedLayout === 'mindmap') {
-          childSide =
-            child.side === 'left' || child.side === 'right'
-              ? child.side
-              : idx % 2 === 0
-                ? 'right'
-                : 'left';
-        } else {
-          childSide = 'center';
+      for (let idx = 0; idx < visibleChildren.length; idx++) {
+        if (nodeCount >= MAX_LAYOUT_NODES) break;
+        const child = visibleChildren[idx];
+        const childRealId =
+          typeof child.id === 'string' && child.id.length > 0
+            ? child.id
+            : `node_${nodeCount + 1}`;
+        const childInstanceId = nextInsideAlias
+          ? `${instanceId}${LINK_INSTANCE_SEP}${childRealId}`
+          : childRealId;
+
+        let childSide = side;
+        if (depth === 0) {
+          if (resolvedLayout === 'right-tree') childSide = 'right';
+          else if (resolvedLayout === 'left-tree') childSide = 'left';
+          else if (resolvedLayout === 'mindmap') {
+            childSide =
+              child.side === 'left' || child.side === 'right'
+                ? child.side
+                : idx % 2 === 0
+                  ? 'right'
+                  : 'left';
+          } else {
+            childSide = 'center';
+          }
         }
+        children.push(
+          build(
+            child,
+            childInstanceId,
+            instanceId,
+            depth + 1,
+            color,
+            childSide,
+            depth === 0 ? idx : branchIndex,
+            nextInsideAlias,
+            nextGroupId,
+          ),
+        );
       }
-      children.push(
-        build(child, safeId, depth + 1, color, childSide, depth === 0 ? idx : branchIndex),
-      );
+      canonicalAncestors.delete(canonicalId);
     }
 
+    const hiddenCount = isCollapsed
+      ? countExpandedDescendants(canonicalNode, nodeIndex, canonicalAncestors)
+      : 0;
+
     return {
-      node,
-      id: safeId,
+      node: displayNode,
+      id: instanceId,
+      realNodeId,
+      canonicalId,
+      linkRole,
+      linkGroupId,
+      linkCount,
+      collapsed: isCollapsed,
       parentId,
       depth,
       side,
       color,
-      box: measureNodeBox(node, depth, settings?.font ?? 'inter'),
+      box: measureNodeBox(
+        displayNode,
+        depth,
+        settings?.font ?? 'inter',
+        linkRole === 'alias' || linkRole === 'source',
+      ),
       children,
-      hiddenCount: isCollapsed ? countDescendants(node) : 0,
+      hiddenCount,
       hasChildren,
       cx: 0,
       cy: 0,
@@ -314,7 +430,8 @@ function buildInternalTree(
     };
   };
 
-  return build(root, null, 0, rootColor, 'center', 0);
+  const rootInstanceId = typeof root?.id === 'string' && root.id.length > 0 ? root.id : 'root';
+  return build(root, rootInstanceId, null, 0, rootColor, 'center', 0, false, null);
 }
 
 // --- Horizontal Tree Helpers (Mind map both sides, Right tree, Left tree) ---
@@ -706,6 +823,7 @@ export function computeLayout(
   root: MindNode,
   settings: MapSettings,
   isDark: boolean,
+  fullRoot: MindNode = root,
 ): LayoutResult {
   const resolvedLayout: LayoutType = VALID_LAYOUTS.has(settings?.layout)
     ? settings.layout
@@ -715,7 +833,7 @@ export function computeLayout(
       ? settings.lineStyle
       : 'curved';
 
-  const internalRoot = buildInternalTree(root, settings, isDark, resolvedLayout);
+  const internalRoot = buildInternalTree(root, settings, isDark, resolvedLayout, fullRoot);
 
   switch (resolvedLayout) {
     case 'right-tree':
@@ -749,6 +867,12 @@ export function computeLayout(
     const pos: PositionedNode = {
       node: n.node,
       id: n.id,
+      realNodeId: n.realNodeId,
+      canonicalId: n.canonicalId,
+      linkRole: n.linkRole,
+      linkGroupId: n.linkGroupId,
+      linkCount: n.linkCount,
+      collapsed: n.collapsed,
       parentId: n.parentId,
       depth: n.depth,
       side: n.side,
@@ -784,6 +908,7 @@ export function computeLayout(
       color: child.color,
       path: buildEdgePath(parent, child, resolvedLayout, resolvedLineStyle),
       strokeWidth: child.depth === 1 ? 3 : 2,
+      isLinked: child.linkRole === 'alias' || child.linkRole === 'alias-descendant',
     });
   }
 
