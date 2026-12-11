@@ -557,8 +557,10 @@ export default function App() {
     commitActiveEditSync();
     const ok = await flushSave();
     if (ok) return true;
-    return window.confirm(
+    return backend.confirm(
+      'Unsaved Changes',
       'Your latest changes could not be saved to disk. Discard unsaved changes and continue?',
+      'Discard',
     );
   }, [commitActiveEditSync, flushSave]);
 
@@ -1136,10 +1138,12 @@ export default function App() {
 
     commitActiveEditSync();
 
-    const confirmed = window.confirm(
+    const confirmed = await backend.confirm(
+      isDir ? 'Delete Folder' : 'Delete Mind Map',
       isDir
         ? `Delete folder “${label}” and all maps inside it from disk?`
         : `Delete mind map “${label}” from disk?`,
+      'Delete',
     );
     if (!confirmed) return;
 

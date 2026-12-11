@@ -39,8 +39,10 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
-      - name: Run Go unit tests
-        run: go test -v -race ./...
+      - name: Run Go unit tests and vet
+        run: |
+          go test -v -race -tags purego ./...
+          go vet -tags purego ./...
 
       - name: Install frontend dependencies
         working-directory: frontend
@@ -126,31 +128,29 @@ jobs:
             echo "retention_days=${RETENTION_DAYS}"
           } >> "${GITHUB_OUTPUT}"
 
-      - name: Install Wails CLI
+      - name: Install Wails v3 CLI
         shell: bash
         run: |
           set -euo pipefail
-          WAILS_VERSION="$(go list -m -f '{{.Version}}' github.com/wailsapp/wails/v2)"
-          echo "Installing Wails CLI ${WAILS_VERSION}"
-          go install "github.com/wailsapp/wails/v2/cmd/wails@${WAILS_VERSION}"
+          WAILS_VERSION="$(go list -m -f '{{.Version}}' github.com/wailsapp/wails/v3)"
+          echo "Installing Wails v3 CLI ${WAILS_VERSION}"
+          go install "github.com/wailsapp/wails/v3/cmd/wails3@${WAILS_VERSION}"
           GOBIN_DIR="$(go env GOBIN)"
           if [[ -z "${GOBIN_DIR}" ]]; then
             GOBIN_DIR="$(go env GOPATH)/bin"
           fi
           echo "${GOBIN_DIR}" >> "${GITHUB_PATH}"
 
-      - name: Build frontend
+      - name: Install frontend dependencies
         working-directory: frontend
-        run: |
-          npm ci
-          npm run build
+        run: npm ci
 
       - name: Build universal macOS app
         shell: bash
         run: |
           set -euo pipefail
-          wails build -clean -s -skipbindings -m -nosyncgomod -trimpath -platform darwin/universal
-          ARCHS="$(lipo -archs build/bin/YourMind.app/Contents/MacOS/yourmind)"
+          wails3 task darwin:package:universal
+          ARCHS="$(lipo -archs bin/YourMind.app/Contents/MacOS/YourMind)"
           echo "Built universal binary architectures: ${ARCHS}"
           grep -qw "x86_64" <<< "${ARCHS}"
           grep -qw "arm64" <<< "${ARCHS}"
@@ -164,8 +164,8 @@ jobs:
         run: |
           set -euo pipefail
           ./scripts/package-dmg.sh \
-            --app "build/bin/YourMind.app" \
-            --output "build/bin/${DMG_NAME}" \
+            --app "bin/YourMind.app" \
+            --output "bin/${DMG_NAME}" \
             --volname "YourMind" \
             --version "${APP_VERSION}" \
             --build-number "${BUILD_NUMBER}"
@@ -173,7 +173,7 @@ jobs:
       - name: Upload macOS DMG artefact
         uses: actions/upload-artifact@v7
         with:
-          path: build/bin/${{ steps.meta.outputs.dmg_name }}
+          path: bin/${{ steps.meta.outputs.dmg_name }}
           archive: false
           if-no-files-found: error
           retention-days: ${{ steps.meta.outputs.retention_days }}
@@ -181,7 +181,7 @@ jobs:
       - name: Upload DMG SHA-256 checksum artefact
         uses: actions/upload-artifact@v7
         with:
-          path: build/bin/${{ steps.meta.outputs.checksum_name }}
+          path: bin/${{ steps.meta.outputs.checksum_name }}
           archive: false
           if-no-files-found: error
           retention-days: ${{ steps.meta.outputs.retention_days }}

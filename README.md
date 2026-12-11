@@ -2,7 +2,7 @@
 
 Fast, keyboard-first mind mapping with **Obsidian-style local vaults** — completely offline, with **zero AI, zero cloud accounts, zero sync, and zero network listeners**.
 
-Built as a native desktop application with a **Go** vault backend, **Wails v2** (macOS, Windows, Linux), and a React + TypeScript canvas.
+Built as a native desktop application with a **Go** vault backend, **Wails v3** (macOS, Windows, Linux), and a React + TypeScript canvas.
 
 ![YourMind — Light Mode Mind Map & Vault Explorer](docs/screenshots/mindmap-light.png)
 
@@ -33,13 +33,13 @@ Built as a native desktop application with a **Go** vault backend, **Wails v2** 
 
 ## Running YourMind
 
-Install the [Wails v2 CLI](https://wails.io/docs/gettingstarted/installation) once (`go install github.com/wailsapp/wails/v2/cmd/wails@latest`), then:
+Install the [Wails v3 CLI](https://wails.io/quick-start/installation/) once (`go install github.com/wailsapp/wails/v3/cmd/wails3@latest`), then:
 
 ```bash
 # Development mode with live reload and native OS folder picker
 make dev-desktop
 
-# Build native binary (.app / .exe / Linux executable)
+# Build native binary (output in bin/)
 make build-desktop
 
 # Build universal macOS .app and package as a .dmg (macOS only)
@@ -66,5 +66,6 @@ make test
 - `internal/model` — `.ymind.json` document schema, vault metadata, and folder tree types
 - `internal/config` — atomic local config persistence (`os.UserConfigDir()/yourmind/config.json`)
 - `internal/vault` — pure-Go local vault and folder-based filesystem service (atomic temp-file writes, path-traversal and symlink guards)
-- `app.go` & `main.go` — Wails v2 native desktop app bindings and OS directory chooser
-- `frontend/` — React + TypeScript + Vanilla CSS canvas, 6-layout geometry engine, Vault Explorer, Outline, Inspector, Minimap, and Command Palette (embedded into the desktop binary via `frontend/embed.go`)
+- `app.go` & `main.go` — Wails v3 desktop application, bound service, and native OS directory chooser
+- `Taskfile.yml` & `build/` — Wails v3 cross-platform build configuration, icons, and platform packaging tasks
+- `frontend/` — React + TypeScript + Vanilla CSS canvas, 6-layout geometry engine, Vault Explorer, Outline, Inspector, Minimap, and Command Palette, calling Go via generated Wails v3 bindings (`frontend/bindings/`) and embedded into the desktop binary via `frontend/embed.go`

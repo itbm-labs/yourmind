@@ -1,5 +1,9 @@
+.task/
+.wails/
 bin/
 build/bin/
+build/linux/*.desktop
+*.syso
 frontend/node_modules/
 frontend/dist/
 *.log
