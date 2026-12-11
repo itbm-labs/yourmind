@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  ArrowUpCircle,
   Check,
   ChevronDown,
   Command,
@@ -17,7 +18,7 @@ import {
   Sun,
   Undo2,
 } from 'lucide-react';
-import type { ColorMode, LayoutType, SaveStatus } from '../types/mindmap';
+import type { ColorMode, LayoutType, SaveStatus, UpdateStatus } from '../types/mindmap';
 
 export const LAYOUT_OPTIONS: Array<{ id: LayoutType; label: string; shortLabel: string }> = [
   { id: 'mindmap', label: 'Mind map (both sides)', shortLabel: 'Mind map' },
@@ -87,6 +88,7 @@ interface TopBarProps {
   sidebarTab: 'vault' | 'outline';
   inspectorOpen: boolean;
   hasOpenMap: boolean;
+  updateStatus: UpdateStatus | null;
   onToggleSidebar: () => void;
   onToggleOutline: () => void;
   onRenameMapTitle: (newTitle: string) => Promise<boolean> | void;
@@ -99,6 +101,7 @@ interface TopBarProps {
   onCycleColorMode: () => void;
   onOpenExport: () => void;
   onOpenShortcuts: () => void;
+  onOpenUpdates: () => void;
   onOpenVaultModal: () => void;
   onToggleInspector: () => void;
 }
@@ -116,6 +119,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   sidebarTab,
   inspectorOpen,
   hasOpenMap,
+  updateStatus,
   onToggleSidebar,
   onToggleOutline,
   onRenameMapTitle,
@@ -128,6 +132,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onCycleColorMode,
   onOpenExport,
   onOpenShortcuts,
+  onOpenUpdates,
   onOpenVaultModal,
   onToggleInspector,
 }) => {
@@ -398,6 +403,35 @@ export const TopBar: React.FC<TopBarProps> = ({
           onClick={onCycleColorMode}
         >
           {themeIcon}
+        </button>
+
+        <button
+          id="btn-updates"
+          className={`icon-btn update-btn ${
+            updateStatus?.state === 'available' || updateStatus?.state === 'ready'
+              ? 'has-update'
+              : ''
+          }`}
+          title={
+            updateStatus?.state === 'ready'
+              ? `Update v${updateStatus.latestVersion} ready — click to restart & apply`
+              : updateStatus?.state === 'available'
+                ? `Update available: v${updateStatus.latestVersion}`
+                : 'Check for updates'
+          }
+          onClick={onOpenUpdates}
+        >
+          {updateStatus?.state === 'checking' ||
+          updateStatus?.state === 'downloading' ||
+          updateStatus?.state === 'verifying' ||
+          updateStatus?.state === 'installing' ? (
+            <Loader2 size={15} style={{ animation: 'spin 1s linear infinite' }} />
+          ) : (
+            <ArrowUpCircle size={15} />
+          )}
+          {(updateStatus?.state === 'available' || updateStatus?.state === 'ready') && (
+            <span className="update-dot" />
+          )}
         </button>
 
         <button

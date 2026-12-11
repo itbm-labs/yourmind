@@ -1,14 +1,22 @@
-import { Call, Dialogs } from '@wailsio/runtime';
+import { Call, Dialogs, Events } from '@wailsio/runtime';
 import * as AppBinding from '../../bindings/github.com/itbm-labs/yourmind/app';
-import type { AppState as BindingAppState } from '../../bindings/github.com/itbm-labs/yourmind/internal/model/models';
+import type {
+  AppState as BindingAppState,
+  UpdateStatus as BindingUpdateStatus,
+} from '../../bindings/github.com/itbm-labs/yourmind/internal/model/models';
 import type {
   AppState,
   ColorMode,
   MindMap,
   OpenMapResponse,
   TreeEntry,
+  UpdateState,
+  UpdateStatus,
   VaultInfo,
 } from '../types/mindmap';
+
+export const EVENT_UPDATE_STATUS = 'yourmind:update-status';
+export const EVENT_OPEN_UPDATES = 'yourmind:open-updates';
 
 interface DesktopBridgeWindow extends Window {
   webkit?: {
@@ -44,6 +52,17 @@ function normaliseAppState(state: BindingAppState): AppState {
     vaults: state.vaults ?? [],
     colorMode: state.colorMode as ColorMode,
     runtimeMode: 'desktop',
+    appVersion: state.appVersion || '0.0.0-dev',
+    autoCheckUpdates: state.autoCheckUpdates ?? true,
+  };
+}
+
+function normaliseUpdateStatus(status: BindingUpdateStatus): UpdateStatus {
+  return {
+    ...status,
+    state: (status.state || 'idle') as UpdateState,
+    currentVersion: status.currentVersion || '0.0.0-dev',
+    canAutoInstall: Boolean(status.canAutoInstall),
   };
 }
 
@@ -56,6 +75,10 @@ async function invoke<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 export const backend = {
+  isDesktopRuntime(): boolean {
+    return hasDesktopBridge();
+  },
+
   async confirm(title: string, message: string, confirmLabel = 'Confirm'): Promise<boolean> {
     if (!hasDesktopBridge() && typeof window !== 'undefined' && typeof window.confirm === 'function') {
       return window.confirm(message);
@@ -79,6 +102,51 @@ export const backend = {
 
   setColorMode(mode: ColorMode): Promise<void> {
     return invoke(() => AppBinding.SetColorMode(mode));
+  },
+
+  async getUpdateStatus(): Promise<UpdateStatus> {
+    return normaliseUpdateStatus(await invoke(() => AppBinding.GetUpdateStatus()));
+  },
+
+  async checkForUpdates(manual: boolean): Promise<UpdateStatus> {
+    return normaliseUpdateStatus(await invoke(() => AppBinding.CheckForUpdates(manual)));
+  },
+
+  async downloadUpdate(): Promise<UpdateStatus> {
+    return normaliseUpdateStatus(await invoke(() => AppBinding.DownloadUpdate()));
+  },
+
+  restartToApplyUpdate(): Promise<void> {
+    return invoke(() => AppBinding.RestartToApplyUpdate());
+  },
+
+  skipUpdateVersion(ver: string): Promise<void> {
+    return invoke(() => AppBinding.SkipUpdateVersion(ver));
+  },
+
+  setAutoCheckUpdates(enabled: boolean): Promise<void> {
+    return invoke(() => AppBinding.SetAutoCheckUpdates(enabled));
+  },
+
+  openReleaseUrl(rawUrl: string): Promise<void> {
+    return invoke(() => AppBinding.OpenReleaseURL(rawUrl));
+  },
+
+  onUpdateStatus(listener: (status: UpdateStatus) => void): () => void {
+    if (!hasDesktopBridge()) return () => {};
+    return Events.On(EVENT_UPDATE_STATUS, (ev: { data?: unknown }) => {
+      const raw = Array.isArray(ev?.data) ? ev.data[0] : ev?.data;
+      if (raw && typeof raw === 'object') {
+        listener(normaliseUpdateStatus(raw as BindingUpdateStatus));
+      }
+    });
+  },
+
+  onOpenUpdates(listener: () => void): () => void {
+    if (!hasDesktopBridge()) return () => {};
+    return Events.On(EVENT_OPEN_UPDATES, () => {
+      listener();
+    });
   },
 
   pickVaultFolder(title = 'Choose a folder for your vault'): Promise<string> {

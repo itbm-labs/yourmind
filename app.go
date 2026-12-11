@@ -1,23 +1,32 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/itbm-labs/yourmind/internal/model"
+	"github.com/itbm-labs/yourmind/internal/update"
 	"github.com/itbm-labs/yourmind/internal/vault"
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
-// App exposes local vault and mind map operations to the Wails v3 desktop frontend.
+// App exposes local vault, mind map, and self-update operations to the Wails v3 desktop frontend.
 type App struct {
-	svc *vault.Service
+	svc     *vault.Service
+	updater *update.Manager
 }
 
 // NewApp constructs a Wails-bound App service backed by the local vault service.
 func NewApp(svc *vault.Service) *App {
 	return &App{svc: svc}
+}
+
+// SetUpdater attaches the self-update manager to the App service.
+func (a *App) SetUpdater(mgr *update.Manager) {
+	a.updater = mgr
 }
 
 // GetState returns registered vaults, active vault, last map path, and UI preferences.
@@ -28,6 +37,69 @@ func (a *App) GetState() model.AppState {
 // SetColorMode persists the preferred theme mode (light, dark, system).
 func (a *App) SetColorMode(mode string) error {
 	return a.svc.SetColorMode(mode)
+}
+
+// GetUpdateStatus returns the current state of the Wails v3 self-updater.
+func (a *App) GetUpdateStatus() model.UpdateStatus {
+	if a.updater == nil {
+		return model.UpdateStatus{
+			State:          "idle",
+			CurrentVersion: a.svc.GetState().AppVersion,
+		}
+	}
+	return a.updater.GetStatus()
+}
+
+// CheckForUpdates checks GitHub Releases for a newer version of YourMind.
+func (a *App) CheckForUpdates(manual bool) (model.UpdateStatus, error) {
+	if a.updater == nil {
+		return a.GetUpdateStatus(), errors.New("self-updater is not initialised")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	return a.updater.Check(ctx, manual)
+}
+
+// DownloadUpdate downloads, verifies, and stages the pending update archive for swap.
+func (a *App) DownloadUpdate() (model.UpdateStatus, error) {
+	if a.updater == nil {
+		return a.GetUpdateStatus(), errors.New("self-updater is not initialised")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	return a.updater.DownloadAndInstall(ctx)
+}
+
+// RestartToApplyUpdate spawns the Wails v3 swap helper and restarts YourMind into the new version.
+func (a *App) RestartToApplyUpdate() error {
+	if a.updater == nil {
+		return errors.New("self-updater is not initialised")
+	}
+	return a.updater.RestartToApply(context.Background())
+}
+
+// SkipUpdateVersion records a release version to ignore during automatic background checks.
+func (a *App) SkipUpdateVersion(ver string) error {
+	if a.updater == nil {
+		return errors.New("self-updater is not initialised")
+	}
+	return a.updater.SkipVersion(ver)
+}
+
+// SetAutoCheckUpdates persists whether YourMind silently checks for updates on startup.
+func (a *App) SetAutoCheckUpdates(enabled bool) error {
+	if a.updater == nil {
+		return errors.New("self-updater is not initialised")
+	}
+	return a.updater.SetAutoCheck(enabled)
+}
+
+// OpenReleaseURL opens a verified YourMind GitHub release page in the user's browser.
+func (a *App) OpenReleaseURL(rawURL string) error {
+	if a.updater == nil {
+		return errors.New("self-updater is not initialised")
+	}
+	return a.updater.OpenReleaseURL(rawURL)
 }
 
 // PickVaultFolder opens the native OS folder chooser dialog so the user can pick a vault directory.

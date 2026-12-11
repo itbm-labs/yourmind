@@ -3,6 +3,8 @@ set -euo pipefail
 
 APP_PATH="bin/YourMind.app"
 OUTPUT_PATH="bin/YourMind-darwin-universal.dmg"
+ZIP_OUTPUT=""
+CHECKSUMS_OUTPUT=""
 VOLNAME="YourMind"
 APP_VERSION=""
 BUILD_NUMBER=""
@@ -12,15 +14,18 @@ usage() {
 Usage: scripts/package-dmg.sh [options]
 
 Package a built macOS .app bundle into a compressed UDZO .dmg with an
-/Applications drag-and-drop symlink and a SHA-256 checksum file.
+/Applications drag-and-drop symlink, an optional self-updater .zip archive
+containing YourMind.app, and SHA-256 checksum files.
 
 Options:
-  --app <path>           Path to the .app bundle (default: bin/YourMind.app)
-  --output <path>        Output .dmg path (default: bin/YourMind-darwin-universal.dmg)
-  --volname <name>       Mounted DMG volume name (default: YourMind)
-  --version <ver>        Stamp CFBundleShortVersionString in Info.plist
-  --build-number <num>   Stamp CFBundleVersion in Info.plist
-  -h, --help             Show this help text
+  --app <path>               Path to the .app bundle (default: bin/YourMind.app)
+  --output <path>            Output .dmg path (default: bin/YourMind-darwin-universal.dmg)
+  --zip-output <path>        Optional output .zip path for Wails v3 self-updater
+  --checksums-output <path>  Optional combined checksums.txt path
+  --volname <name>           Mounted DMG volume name (default: YourMind)
+  --version <ver>            Stamp CFBundleShortVersionString in Info.plist
+  --build-number <num>       Stamp CFBundleVersion in Info.plist
+  -h, --help                 Show this help text
 EOF
 }
 
@@ -32,6 +37,14 @@ while [[ $# -gt 0 ]]; do
       ;;
     --output)
       OUTPUT_PATH="$2"
+      shift 2
+      ;;
+    --zip-output)
+      ZIP_OUTPUT="$2"
+      shift 2
+      ;;
+    --checksums-output)
+      CHECKSUMS_OUTPUT="$2"
       shift 2
       ;;
     --volname)
@@ -96,6 +109,15 @@ fi
 /usr/bin/codesign --force --deep --sign - "${STAGED_APP}"
 /usr/bin/codesign --verify --deep --strict "${STAGED_APP}"
 
+# Optionally archive the signed .app bundle as a single-top-level-entry .zip
+# for Wails v3 in-app self-updates before adding the /Applications symlink.
+if [[ -n "${ZIP_OUTPUT}" ]]; then
+  mkdir -p "$(dirname "${ZIP_OUTPUT}")"
+  rm -f "${ZIP_OUTPUT}"
+  /usr/bin/ditto -c -k --sequesterRsrc --keepParent "${STAGED_APP}" "${ZIP_OUTPUT}"
+  echo "Created ${ZIP_OUTPUT} ($(du -h "${ZIP_OUTPUT}" | awk '{print $1}'))"
+fi
+
 ln -s /Applications "${STAGING_DIR}/Applications"
 
 mkdir -p "$(dirname "${OUTPUT_PATH}")"
@@ -130,3 +152,18 @@ hdiutil verify "${OUTPUT_PATH}"
   echo "Created ${OUTPUT_PATH} ($(du -h "${DMG_FILE}" | awk '{print $1}'))"
   cat "${DMG_FILE}.sha256"
 )
+
+if [[ -n "${CHECKSUMS_OUTPUT}" ]]; then
+  mkdir -p "$(dirname "${CHECKSUMS_OUTPUT}")"
+  rm -f "${CHECKSUMS_OUTPUT}"
+  DMG_DIR="$(dirname "${OUTPUT_PATH}")"
+  DMG_FILE="$(basename "${OUTPUT_PATH}")"
+  (cd "${DMG_DIR}" && shasum -a 256 "${DMG_FILE}") >> "${CHECKSUMS_OUTPUT}"
+  if [[ -n "${ZIP_OUTPUT}" ]]; then
+    ZIP_DIR="$(dirname "${ZIP_OUTPUT}")"
+    ZIP_FILE="$(basename "${ZIP_OUTPUT}")"
+    (cd "${ZIP_DIR}" && shasum -a 256 "${ZIP_FILE}") >> "${CHECKSUMS_OUTPUT}"
+  fi
+  echo "Created ${CHECKSUMS_OUTPUT}:"
+  cat "${CHECKSUMS_OUTPUT}"
+fi

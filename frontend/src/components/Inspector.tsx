@@ -1,11 +1,14 @@
 import React, { useState } from 'react';
 import {
+  ArrowLeftRight,
   Check,
   Copy,
   Focus,
   FoldVertical,
+  Link2,
   Palette,
   Trash2,
+  Unlink,
   X,
 } from 'lucide-react';
 import type {
@@ -19,6 +22,7 @@ import type {
   NodeShape,
   ThemeId,
 } from '../types/mindmap';
+import type { PositionedNode } from '../state/layoutEngine';
 import { COLOR_THEMES, DEFAULT_CUSTOM_PALETTE, getActivePalette } from '../state/themes';
 import { countNodes } from '../state/treeOps';
 import { LAYOUT_OPTIONS, LayoutIconSvg } from './TopBar';
@@ -27,6 +31,7 @@ interface InspectorProps {
   map: MindMap;
   mapPath: string;
   selectedNode: MindNode | null;
+  selectedPositioned: PositionedNode | null;
   selectedDepth: number;
   isDark: boolean;
   focusNodeId: string | null;
@@ -37,6 +42,8 @@ interface InspectorProps {
   onToggleCollapse: (id: string) => void;
   onDuplicateNode: (id: string) => void;
   onDeleteNode: (id: string) => void;
+  onJumpToLinkedPeer: (instanceId: string) => void;
+  onUnlinkNode: (instanceId: string) => void;
   onClose: () => void;
 }
 
@@ -80,6 +87,7 @@ export const Inspector: React.FC<InspectorProps> = ({
   map,
   mapPath,
   selectedNode,
+  selectedPositioned,
   selectedDepth,
   isDark,
   focusNodeId,
@@ -90,6 +98,8 @@ export const Inspector: React.FC<InspectorProps> = ({
   onToggleCollapse,
   onDuplicateNode,
   onDeleteNode,
+  onJumpToLinkedPeer,
+  onUnlinkNode,
   onClose,
 }) => {
   const [tab, setTab] = useState<'node' | 'map'>('node');
@@ -114,10 +124,14 @@ export const Inspector: React.FC<InspectorProps> = ({
       ? map.settings.customPalette
       : DEFAULT_CUSTOM_PALETTE;
 
-  const isMapRoot = selectedNode?.id === map.root.id;
+  const activeInstanceId = selectedPositioned?.id ?? selectedNode?.id ?? map.root.id;
+  const isMapRoot = activeInstanceId === map.root.id;
   const effectiveBoundary = rootBoundaryId ?? map.root.id;
-  const isRootBoundary = selectedNode?.id === effectiveBoundary || isMapRoot;
+  const isRootBoundary = activeInstanceId === effectiveBoundary || isMapRoot;
   const currentShape: NodeShape = (selectedNode?.shape as NodeShape) || 'auto';
+  const linkRole = selectedPositioned?.linkRole ?? 'none';
+  const hasChildren = selectedPositioned?.hasChildren ?? (selectedNode?.children?.length ?? 0) > 0;
+  const isCollapsed = selectedPositioned?.collapsed ?? Boolean(selectedNode?.collapsed);
 
   const handleSelectTheme = (id: ThemeId) => {
     if (id === 'custom') {
@@ -174,6 +188,52 @@ export const Inspector: React.FC<InspectorProps> = ({
       <div className="inspector-body">
         {tab === 'node' && selectedNode ? (
           <>
+            {/* Linked Node Status Banner */}
+            {linkRole !== 'none' && (
+              <div className="inspector-section">
+                <div className="linked-info-card">
+                  <div className="linked-info-header">
+                    <Link2 size={13.5} />
+                    <span>
+                      {linkRole === 'alias'
+                        ? `Linked copy (${selectedPositioned?.linkCount ?? 2} synced)`
+                        : linkRole === 'source'
+                          ? `Linked source (${selectedPositioned?.linkCount ?? 2} synced)`
+                          : 'Mirrored inside linked branch'}
+                    </span>
+                  </div>
+                  <p className="section-hint">
+                    Edits to text or child nodes stay live-synchronised across every linked copy in
+                    this map.
+                  </p>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    {(linkRole === 'alias' || linkRole === 'source') && (
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        style={{ justifyContent: 'flex-start', height: 30, fontSize: 12 }}
+                        onClick={() => onJumpToLinkedPeer(activeInstanceId)}
+                      >
+                        <ArrowLeftRight size={13} />
+                        <span>Jump to linked copy</span>
+                      </button>
+                    )}
+                    {linkRole === 'alias' && (
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        style={{ justifyContent: 'flex-start', height: 30, fontSize: 12 }}
+                        onClick={() => onUnlinkNode(activeInstanceId)}
+                      >
+                        <Unlink size={13} />
+                        <span>Unlink (make independent)</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+
             {/* Branch Colour */}
             <div className="inspector-section">
               <span className="section-label">Colour</span>
@@ -231,13 +291,13 @@ export const Inspector: React.FC<InspectorProps> = ({
                 <span className="section-label">Branch side</span>
                 <div className="segmented">
                   <button
-                    className={`segmented-btn ${selectedNode.side === 'left' ? 'active' : ''}`}
+                    className={`segmented-btn ${selectedPositioned?.side === 'left' ? 'active' : ''}`}
                     onClick={() => onUpdateNode({ side: 'left' })}
                   >
                     Left side
                   </button>
                   <button
-                    className={`segmented-btn ${selectedNode.side !== 'left' ? 'active' : ''}`}
+                    className={`segmented-btn ${selectedPositioned?.side !== 'left' ? 'active' : ''}`}
                     onClick={() => onUpdateNode({ side: 'right' })}
                   >
                     Right side
@@ -253,33 +313,35 @@ export const Inspector: React.FC<InspectorProps> = ({
                 <button
                   className="btn-secondary"
                   style={{ justifyContent: 'flex-start' }}
-                  disabled={isMapRoot && focusNodeId !== selectedNode.id}
+                  disabled={isMapRoot && focusNodeId !== activeInstanceId}
                   title={
-                    isMapRoot && focusNodeId !== selectedNode.id
+                    isMapRoot && focusNodeId !== activeInstanceId
                       ? 'Select a branch node to focus'
                       : undefined
                   }
                   onClick={() => {
-                    if (isMapRoot && focusNodeId !== selectedNode.id) return;
-                    onFocusNode(focusNodeId === selectedNode.id ? null : selectedNode.id);
+                    if (isMapRoot && focusNodeId !== activeInstanceId) return;
+                    onFocusNode(
+                      focusNodeId === activeInstanceId
+                        ? null
+                        : selectedPositioned?.canonicalId ?? activeInstanceId,
+                    );
                   }}
                 >
                   <Focus size={14} />
                   <span>
-                    {focusNodeId === selectedNode.id ? 'Exit focus mode' : 'Focus this branch'}
+                    {focusNodeId === activeInstanceId ? 'Exit focus mode' : 'Focus this branch'}
                   </span>
                 </button>
 
-                {(selectedNode.children?.length ?? 0) > 0 && (
+                {hasChildren && (
                   <button
                     className="btn-secondary"
                     style={{ justifyContent: 'flex-start' }}
-                    onClick={() => onToggleCollapse(selectedNode.id)}
+                    onClick={() => onToggleCollapse(activeInstanceId)}
                   >
                     <FoldVertical size={14} />
-                    <span>
-                      {selectedNode.collapsed ? 'Expand children' : 'Collapse children'}
-                    </span>
+                    <span>{isCollapsed ? 'Expand children' : 'Collapse children'}</span>
                   </button>
                 )}
 
@@ -288,7 +350,7 @@ export const Inspector: React.FC<InspectorProps> = ({
                     <button
                       className="btn-secondary"
                       style={{ justifyContent: 'flex-start' }}
-                      onClick={() => onDuplicateNode(selectedNode.id)}
+                      onClick={() => onDuplicateNode(activeInstanceId)}
                     >
                       <Copy size={14} />
                       <span>Duplicate branch</span>
@@ -297,10 +359,10 @@ export const Inspector: React.FC<InspectorProps> = ({
                     <button
                       className="btn-danger"
                       style={{ justifyContent: 'flex-start' }}
-                      onClick={() => onDeleteNode(selectedNode.id)}
+                      onClick={() => onDeleteNode(activeInstanceId)}
                     >
                       <Trash2 size={14} />
-                      <span>Delete branch</span>
+                      <span>{linkRole === 'alias' ? 'Remove link' : 'Delete branch'}</span>
                     </button>
                   </>
                 )}

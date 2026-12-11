@@ -8,5 +8,6 @@ export type {
     Node,
     OpenMapResponse,
     TreeEntry,
+    UpdateStatus,
     VaultInfo
 } from "./models.js";

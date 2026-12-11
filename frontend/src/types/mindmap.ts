@@ -41,6 +41,7 @@ export interface MindNode {
   color?: string;
   shape?: NodeShape | '';
   collapsed?: boolean;
+  linkTo?: string;
   children?: MindNode[];
 }
 
@@ -78,6 +79,46 @@ export interface AppState {
   colorMode: ColorMode;
   runtimeMode: 'desktop';
   homeDir: string;
+  appVersion: string;
+  autoCheckUpdates: boolean;
+  skippedVersion?: string;
+}
+
+export type UpdateState =
+  | 'idle'
+  | 'checking'
+  | 'up-to-date'
+  | 'available'
+  | 'downloading'
+  | 'verifying'
+  | 'installing'
+  | 'ready'
+  | 'error';
+
+export interface UpdateStatus {
+  state: UpdateState;
+  currentVersion: string;
+  latestVersion?: string;
+  releaseName?: string;
+  releaseNotes?: string;
+  publishedAt?: string;
+  releaseUrl?: string;
+  assetName?: string;
+  assetSize?: number;
+  canAutoInstall: boolean;
+  downloaded?: number;
+  total?: number;
+  skippedVersion?: string;
+  errorMessage?: string;
+  checkedAt?: string;
+}
+
+export interface NodeClipboard {
+  node: MindNode;
+  sourceNodeId: string;
+  sourceMapId: string;
+  mode: 'copy' | 'cut';
+  cutConsumed?: boolean;
 }
 
 export interface OpenMapResponse {

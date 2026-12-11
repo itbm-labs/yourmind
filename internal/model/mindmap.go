@@ -35,6 +35,7 @@ type Node struct {
 	Color     string  `json:"color,omitempty"`     // custom hex colour override; empty inherits theme/parent
 	Shape     string  `json:"shape,omitempty"`     // auto | pill | round | box | text
 	Collapsed bool    `json:"collapsed,omitempty"` // hides descendants when true
+	LinkTo    string  `json:"linkTo,omitempty"`    // canonical node ID within the same map for linked (symlink) duplicates
 	Children  []*Node `json:"children,omitempty"`
 }
 
@@ -59,20 +60,52 @@ type TreeEntry struct {
 
 // AppConfig is persisted locally on disk in the user's OS config directory.
 type AppConfig struct {
-	Vaults        []VaultInfo       `json:"vaults"`
-	ActiveVaultID string            `json:"activeVaultId"`
-	LastMapByVault map[string]string `json:"lastMapByVault,omitempty"`
-	ColorMode     string            `json:"colorMode"` // system | light | dark
+	Vaults           []VaultInfo       `json:"vaults"`
+	ActiveVaultID    string            `json:"activeVaultId"`
+	LastMapByVault   map[string]string `json:"lastMapByVault,omitempty"`
+	ColorMode        string            `json:"colorMode"` // system | light | dark
+	AutoCheckUpdates *bool             `json:"autoCheckUpdates,omitempty"`
+	SkippedVersion   string            `json:"skippedVersion,omitempty"`
+}
+
+// AutoCheckUpdatesEnabled reports whether startup update checks are enabled (defaults to true).
+func (c AppConfig) AutoCheckUpdatesEnabled() bool {
+	if c.AutoCheckUpdates == nil {
+		return true
+	}
+	return *c.AutoCheckUpdates
 }
 
 // AppState is returned to the frontend on startup and after vault switches.
 type AppState struct {
-	Vaults        []VaultInfo `json:"vaults"`
-	ActiveVaultID string      `json:"activeVaultId"`
-	LastMapPath   string      `json:"lastMapPath"`
-	ColorMode     string      `json:"colorMode"`
-	RuntimeMode   string      `json:"runtimeMode"` // desktop
-	HomeDir       string      `json:"homeDir"`
+	Vaults           []VaultInfo `json:"vaults"`
+	ActiveVaultID    string      `json:"activeVaultId"`
+	LastMapPath      string      `json:"lastMapPath"`
+	ColorMode        string      `json:"colorMode"`
+	RuntimeMode      string      `json:"runtimeMode"` // desktop
+	HomeDir          string      `json:"homeDir"`
+	AppVersion       string      `json:"appVersion"`
+	AutoCheckUpdates bool        `json:"autoCheckUpdates"`
+	SkippedVersion   string      `json:"skippedVersion,omitempty"`
+}
+
+// UpdateStatus describes the live status of the Wails v3 self-updater.
+type UpdateStatus struct {
+	State          string `json:"state"` // idle | checking | up-to-date | available | downloading | verifying | installing | ready | error
+	CurrentVersion string `json:"currentVersion"`
+	LatestVersion  string `json:"latestVersion,omitempty"`
+	ReleaseName    string `json:"releaseName,omitempty"`
+	ReleaseNotes   string `json:"releaseNotes,omitempty"`
+	PublishedAt    string `json:"publishedAt,omitempty"`
+	ReleaseURL     string `json:"releaseUrl,omitempty"`
+	AssetName      string `json:"assetName,omitempty"`
+	AssetSize      int64  `json:"assetSize,omitempty"`
+	CanAutoInstall bool   `json:"canAutoInstall"`
+	Downloaded     int64  `json:"downloaded,omitempty"`
+	Total          int64  `json:"total,omitempty"`
+	SkippedVersion string `json:"skippedVersion,omitempty"`
+	ErrorMessage   string `json:"errorMessage,omitempty"`
+	CheckedAt      string `json:"checkedAt,omitempty"`
 }
 
 // OpenMapResponse wraps a loaded mind map with its vault-relative path.

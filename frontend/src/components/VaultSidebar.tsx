@@ -10,6 +10,7 @@ import {
   FolderPlus,
   GitBranch,
   HardDrive,
+  Link2,
   ListTree,
   MoreHorizontal,
   Pencil,
@@ -21,7 +22,12 @@ import {
 } from 'lucide-react';
 import type { MindMap, MindNode, TreeEntry, VaultInfo } from '../types/mindmap';
 import { getActivePalette } from '../state/themes';
-import { countNodes } from '../state/treeOps';
+import {
+  LINK_INSTANCE_SEP,
+  buildNodeIndex,
+  countNodes,
+  getLinkedSourceIds,
+} from '../state/treeOps';
 
 interface VaultSidebarProps {
   tab: 'vault' | 'outline';
@@ -50,6 +56,7 @@ interface VaultSidebarProps {
   onSelectNode: (id: string) => void;
   onDoubleClickNode: (id: string) => void;
   onToggleNodeCollapse: (id: string) => void;
+  onOutlineNodeContextMenu?: (e: React.MouseEvent, instanceId: string) => void;
 }
 
 const YOURMIND_DRAG_MIME = 'application/x-yourmind-entry';
@@ -108,6 +115,7 @@ export const VaultSidebar: React.FC<VaultSidebarProps> = ({
   onSelectNode,
   onDoubleClickNode,
   onToggleNodeCollapse,
+  onOutlineNodeContextMenu,
 }) => {
   const [vaultDropdownOpen, setVaultDropdownOpen] = useState(false);
   const [filterQuery, setFilterQuery] = useState('');
@@ -580,36 +588,64 @@ export const VaultSidebar: React.FC<VaultSidebarProps> = ({
 
   // --- Outline View Renderer ---
   const outlinePalette = activeMap ? getActivePalette(activeMap.settings, isDark) : [];
+  const outlineNodeIndex = useMemo(
+    () => (activeMap ? buildNodeIndex(activeMap.root) : new Map<string, MindNode>()),
+    [activeMap],
+  );
+  const outlineLinkedSources = useMemo(
+    () => (activeMap ? getLinkedSourceIds(activeMap.root) : new Set<string>()),
+    [activeMap],
+  );
 
   const renderOutlineNode = (
     node: MindNode,
+    instanceId: string,
     depth: number,
     branchColor: string,
     branchIdx: number,
+    insideAlias: boolean,
+    activeCanonical: Set<string>,
   ): React.ReactNode => {
+    const isAlias = Boolean(node.linkTo && outlineNodeIndex.has(node.linkTo));
+    const canonical = isAlias ? outlineNodeIndex.get(node.linkTo!)! : node;
+    const isSource = !isAlias && !insideAlias && outlineLinkedSources.has(canonical.id);
+    const isLinkedVisual = isAlias || isSource || insideAlias;
+
+    const effectiveColor = node.color || canonical.color;
     const color =
       depth === 0
-        ? node.color || outlinePalette[0] || '#0d8a78'
+        ? effectiveColor || outlinePalette[0] || '#0d8a78'
         : depth === 1
-          ? node.color || outlinePalette[branchIdx % outlinePalette.length] || branchColor
-          : node.color || branchColor;
-    const kids = node.children ?? [];
+          ? effectiveColor || outlinePalette[branchIdx % outlinePalette.length] || branchColor
+          : effectiveColor || branchColor;
+
+    const isCycle = activeCanonical.has(canonical.id);
+    const kids = isCycle ? [] : (canonical.children ?? []);
     const hasKids = kids.length > 0;
+    const nextInsideAlias = insideAlias || isAlias;
+    const nextActive = new Set(activeCanonical);
+    nextActive.add(canonical.id);
 
     return (
-      <React.Fragment key={node.id}>
+      <React.Fragment key={instanceId}>
         <div
-          className={`outline-item ${node.id === selectedNodeId ? 'selected' : ''}`}
+          className={`outline-item ${instanceId === selectedNodeId ? 'selected' : ''}`}
           style={{ paddingLeft: 8 + depth * 15 }}
-          onClick={() => onSelectNode(node.id)}
-          onDoubleClick={() => onDoubleClickNode(node.id)}
+          onClick={() => onSelectNode(instanceId)}
+          onDoubleClick={() => onDoubleClickNode(instanceId)}
+          onContextMenu={(e) => {
+            if (!onOutlineNodeContextMenu) return;
+            e.preventDefault();
+            e.stopPropagation();
+            onOutlineNodeContextMenu(e, instanceId);
+          }}
         >
           {hasKids ? (
             <span
               className="tree-chevron"
               onClick={(e) => {
                 e.stopPropagation();
-                onToggleNodeCollapse(node.id);
+                onToggleNodeCollapse(instanceId);
               }}
             >
               {node.collapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
@@ -617,15 +653,34 @@ export const VaultSidebar: React.FC<VaultSidebarProps> = ({
           ) : (
             <span className="tree-chevron" />
           )}
-          <span className="outline-dot" style={{ background: color }} />
+          <span
+            className={`outline-dot ${isLinkedVisual ? 'linked' : ''}`}
+            style={isLinkedVisual ? { color } : { background: color }}
+          />
           <span className="tree-label" style={{ fontWeight: depth === 0 ? 600 : undefined }}>
-            {node.text.trim() || 'Untitled idea'}
+            {canonical.text.trim() || 'Untitled idea'}
           </span>
+          {(isAlias || isSource) && (
+            <span className="outline-link-chip" title={isAlias ? 'Linked copy' : 'Linked source'}>
+              <Link2 size={9.5} />
+            </span>
+          )}
         </div>
         {!node.collapsed &&
-          kids.map((child, idx) =>
-            renderOutlineNode(child, depth + 1, color, depth === 0 ? idx : branchIdx),
-          )}
+          kids.map((child, idx) => {
+            const childInstanceId = nextInsideAlias
+              ? `${instanceId}${LINK_INSTANCE_SEP}${child.id}`
+              : child.id;
+            return renderOutlineNode(
+              child,
+              childInstanceId,
+              depth + 1,
+              color,
+              depth === 0 ? idx : branchIdx,
+              nextInsideAlias,
+              nextActive,
+            );
+          })}
       </React.Fragment>
     );
   };
@@ -857,7 +912,15 @@ export const VaultSidebar: React.FC<VaultSidebarProps> = ({
         <>
           <div className="sidebar-scroll">
             {activeMap ? (
-              renderOutlineNode(activeMap.root, 0, outlinePalette[0] ?? '#0d8a78', 0)
+              renderOutlineNode(
+                activeMap.root,
+                activeMap.root.id,
+                0,
+                outlinePalette[0] ?? '#0d8a78',
+                0,
+                false,
+                new Set(),
+              )
             ) : (
               <div style={{ padding: 16, fontSize: 13, color: 'var(--text-muted)' }}>
                 Open a map to view its outline.
