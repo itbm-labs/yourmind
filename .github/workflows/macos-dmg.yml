@@ -238,6 +238,7 @@ jobs:
         with:
           name: ${{ needs.build-macos-dmg.outputs.zip_name }}
           path: release-assets
+          skip-decompress: true
 
       - name: Download SHA-256 checksum artefact
         uses: actions/download-artifact@v8
