@@ -9,6 +9,10 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { ExportModal } from './components/ExportModal';
 import { Inspector } from './components/Inspector';
 import { Minimap } from './components/Minimap';
+import {
+  NodeDetailsDrawer,
+  type NodeDetailsDrawerHandle,
+} from './components/NodeDetailsDrawer';
 import { ShortcutsModal } from './components/ShortcutsModal';
 import { TopBar } from './components/TopBar';
 import { UpdateModal } from './components/UpdateModal';
@@ -47,6 +51,7 @@ import {
   getInstanceParentPrefix,
   getInstanceSegments,
   getLinkedPeerIds,
+  getNodeDetailsSummary,
   indentNode,
   isDescendant,
   isMirroredInstanceId,
@@ -70,12 +75,15 @@ import {
 } from './state/treeOps';
 import type {
   AppState,
+  AttachmentPreview,
   ColorMode,
   LayoutType,
   MapSettings,
   MindMap,
   MindNode,
+  NodeAttachment,
   NodeClipboard,
+  NodeDetailSection,
   OpenMapResponse,
   SaveStatus,
   ThemeId,
@@ -190,6 +198,11 @@ export default function App() {
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [sidebarTab, setSidebarTab] = useState<'vault' | 'outline'>('vault');
   const [inspectorOpen, setInspectorOpen] = useState(false);
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const [detailsFocusRequest, setDetailsFocusRequest] = useState<{
+    section: NodeDetailSection;
+    seq: number;
+  } | null>(null);
   const [vaultModalOpen, setVaultModalOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
@@ -229,6 +242,8 @@ export default function App() {
   const selectedIdRef = useRef<string>('root');
   const focusNodeIdRef = useRef<string | null>(null);
   const editingSessionRef = useRef<EditingSession | null>(null);
+  const detailsDrawerRef = useRef<NodeDetailsDrawerHandle | null>(null);
+  const detailsFocusSeqRef = useRef<number>(0);
   const updateStatusRef = useRef<UpdateStatus>(updateStatus);
   const clipboardRef = useRef<NodeClipboard | null>(null);
   const lastCopiedPlainTextRef = useRef<string>('');
@@ -656,6 +671,7 @@ export default function App() {
     if (editingSessionRef.current) {
       handleCommitEdit('stay');
     }
+    detailsDrawerRef.current?.flushPendingNote();
   }, [handleCommitEdit]);
 
   const confirmFlushBeforeNavigation = useCallback(async (): Promise<boolean> => {
@@ -674,6 +690,7 @@ export default function App() {
     let lastFlushedKey = '';
 
     const attemptUnloadFlush = (): boolean => {
+      detailsDrawerRef.current?.flushPendingNote();
       const vaultId = latestVaultIdRef.current;
       const mapPath = latestMapPathRef.current;
       const session = editingSessionRef.current;
@@ -776,7 +793,7 @@ export default function App() {
     (overrideLayout = layoutResult) => {
       if (!overrideLayout) return;
       const leftPad = sidebarOpen ? 304 : 36;
-      const rightPad = inspectorOpen ? 316 : 36;
+      const rightPad = detailsOpen ? 426 : inspectorOpen ? 316 : 36;
       const topPad = 82;
       const bottomPad = 82;
 
@@ -799,7 +816,7 @@ export default function App() {
         y: targetCenterY - contentMidY * zoom,
       });
     },
-    [layoutResult, sidebarOpen, inspectorOpen, viewportSize],
+    [layoutResult, sidebarOpen, inspectorOpen, detailsOpen, viewportSize],
   );
 
   // Smoothly pan camera if a newly selected/edited node falls outside comfortable margins
@@ -810,7 +827,7 @@ export default function App() {
       if (!pos) return;
 
       const leftMargin = sidebarOpen ? 304 : 44;
-      const rightMargin = inspectorOpen ? 316 : 44;
+      const rightMargin = detailsOpen ? 426 : inspectorOpen ? 316 : 44;
       const topMargin = 84;
       const bottomMargin = 88;
 
@@ -834,7 +851,7 @@ export default function App() {
         return { ...prev, x: nx, y: ny };
       });
     },
-    [layoutResult, sidebarOpen, inspectorOpen, viewportSize],
+    [layoutResult, sidebarOpen, inspectorOpen, detailsOpen, viewportSize],
   );
 
   // Auto-fit when opening a different map or toggling focus mode / layout
@@ -857,6 +874,7 @@ export default function App() {
     clearEditingState();
     applyFocusNodeId(null);
     setContextMenu(null);
+    setDetailsOpen(false);
     setFindOpen(false);
     setFindQuery('');
     setFindIndex(0);
@@ -1417,6 +1435,8 @@ export default function App() {
   const handleUndo = useCallback(() => {
     if (editingSessionRef.current) {
       commitActiveEditSync();
+    } else {
+      detailsDrawerRef.current?.flushPendingNote();
     }
     const prev = historyRef.current;
     if (!prev || prev.past.length === 0) return;
@@ -1430,6 +1450,8 @@ export default function App() {
   const handleRedo = useCallback(() => {
     if (editingSessionRef.current) {
       commitActiveEditSync();
+    } else {
+      detailsDrawerRef.current?.flushPendingNote();
     }
     const prev = historyRef.current;
     if (!prev || prev.future.length === 0) return;
@@ -2150,6 +2172,111 @@ export default function App() {
     [showToast],
   );
 
+  // --- Node Details (Notes, Links, Local Vault Attachments) ---
+
+  const handleOpenNodeDetails = useCallback(
+    (instanceId: string, section?: NodeDetailSection) => {
+      commitActiveEditSync();
+      setContextMenu(null);
+      selectAndRevealNode(instanceId);
+      setInspectorOpen(false);
+      setDetailsOpen(true);
+      if (section) {
+        setDetailsFocusRequest({ section, seq: ++detailsFocusSeqRef.current });
+      }
+    },
+    [commitActiveEditSync, selectAndRevealNode],
+  );
+
+  const handleToggleDetails = useCallback(() => {
+    setContextMenu(null);
+    setDetailsOpen((prev) => {
+      if (prev) {
+        detailsDrawerRef.current?.flushPendingNote();
+        return false;
+      }
+      commitActiveEditSync();
+      setInspectorOpen(false);
+      return true;
+    });
+  }, [commitActiveEditSync]);
+
+  const handleToggleInspector = useCallback(() => {
+    setContextMenu(null);
+    setInspectorOpen((prev) => {
+      if (prev) return false;
+      detailsDrawerRef.current?.flushPendingNote();
+      setDetailsOpen(false);
+      return true;
+    });
+  }, []);
+
+  const handleOpenExternalUrl = useCallback(
+    async (rawUrl: string) => {
+      if (!rawUrl) return;
+      if (!backend.isDesktopRuntime()) {
+        window.open(rawUrl, '_blank', 'noopener,noreferrer');
+        return;
+      }
+      try {
+        await backend.openExternalUrl(rawUrl);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Could not open link');
+      }
+    },
+    [showToast],
+  );
+
+  const handlePickAttachments = useCallback(async (): Promise<NodeAttachment[]> => {
+    const vaultId = latestVaultIdRef.current;
+    if (!vaultId) return [];
+    return backend.pickAndAttachFiles(vaultId);
+  }, []);
+
+  const handleAttachFileBytes = useCallback(
+    async (fileName: string, dataBase64: string): Promise<NodeAttachment | null> => {
+      const vaultId = latestVaultIdRef.current;
+      if (!vaultId) return null;
+      return backend.attachFileBytes(vaultId, fileName, dataBase64);
+    },
+    [],
+  );
+
+  const handleReadAttachmentPreview = useCallback(
+    async (relPath: string): Promise<AttachmentPreview> => {
+      const vaultId = latestVaultIdRef.current;
+      if (!vaultId) return { exists: false };
+      return backend.readAttachmentPreview(vaultId, relPath);
+    },
+    [],
+  );
+
+  const handleOpenAttachment = useCallback(
+    async (relPath: string) => {
+      const vaultId = latestVaultIdRef.current;
+      if (!vaultId) return;
+      try {
+        await backend.openAttachment(vaultId, relPath);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Could not open attachment');
+      }
+    },
+    [showToast],
+  );
+
+  const handleRevealAttachment = useCallback(
+    async (relPath: string) => {
+      const vaultId = latestVaultIdRef.current;
+      if (!vaultId) return;
+      try {
+        await backend.revealAttachment(vaultId, relPath);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Could not reveal attachment');
+      }
+    },
+    [showToast],
+  );
+
   // --- Context Menu Openers ---
 
   const handleOpenNodeContextMenu = useCallback(
@@ -2170,6 +2297,7 @@ export default function App() {
         hasChildren: node.hasChildren,
         isCollapsed: node.collapsed,
         isFocused: focusNodeIdRef.current === node.canonicalId,
+        hasDetails: node.details.hasAny,
         linkRole: node.linkRole,
         linkCount: node.linkCount,
       });
@@ -2197,6 +2325,7 @@ export default function App() {
           hasChildren: pos.hasChildren,
           isCollapsed: pos.collapsed,
           isFocused: focusNodeIdRef.current === pos.canonicalId,
+          hasDetails: pos.details.hasAny,
           linkRole: pos.linkRole,
           linkCount: pos.linkCount,
         });
@@ -2224,6 +2353,7 @@ export default function App() {
         hasChildren: (canonical.children?.length ?? 0) > 0,
         isCollapsed: Boolean(leaf.collapsed),
         isFocused: focusNodeIdRef.current === canonical.id,
+        hasDetails: getNodeDetailsSummary(canonical).hasAny,
         linkRole,
         linkCount: linkRole === 'alias' || linkRole === 'source' ? 1 + aliases.length : 0,
       });
@@ -2452,7 +2582,7 @@ export default function App() {
         return;
       }
 
-      if (mod && !e.altKey && lowerKey === 'b' && !anyModalOpen) {
+      if (mod && !e.altKey && lowerKey === 'b' && !anyModalOpen && !isInputFocused) {
         e.preventDefault();
         setSidebarOpen((v) => !v);
         return;
@@ -2471,9 +2601,15 @@ export default function App() {
         return;
       }
 
-      if (mod && !e.altKey && lowerKey === 'i' && !anyModalOpen) {
+      if (mod && !e.altKey && lowerKey === 'i' && !anyModalOpen && !isInputFocused) {
         e.preventDefault();
-        setInspectorOpen((v) => !v);
+        handleToggleInspector();
+        return;
+      }
+
+      if (mod && !e.altKey && e.key === 'Enter' && activeMap && !anyModalOpen && !isInputFocused && editingId === null) {
+        e.preventDefault();
+        handleToggleDetails();
         return;
       }
 
@@ -2517,6 +2653,12 @@ export default function App() {
           e.preventDefault();
           setFindOpen(false);
           setFindQuery('');
+          return;
+        }
+        if (detailsOpen) {
+          e.preventDefault();
+          detailsDrawerRef.current?.flushPendingNote();
+          setDetailsOpen(false);
           return;
         }
         if (focusNodeId) {
@@ -2652,7 +2794,7 @@ export default function App() {
         return;
       }
 
-      if (e.key === 'Enter') {
+      if (e.key === 'Enter' && !mod && !e.altKey) {
         e.preventDefault();
         handleAddSibling(selectedId, e.shiftKey ? 'before' : 'after');
         return;
@@ -2788,10 +2930,13 @@ export default function App() {
     shortcutsOpen,
     updateModalOpen,
     contextMenu,
+    detailsOpen,
     handleManualSave,
     handleOpenExport,
     handleOpenFind,
     handleOpenPalette,
+    handleToggleDetails,
+    handleToggleInspector,
     handleCommitEdit,
     clearEditingState,
     applyFocusNodeId,
@@ -2817,6 +2962,10 @@ export default function App() {
     if (!activeMap) return null;
     return resolveCanonicalNode(activeMap.root, selectedId) ?? activeMap.root;
   }, [activeMap, selectedId]);
+  const selectedHasDetails = useMemo(
+    () => getNodeDetailsSummary(selectedNode).hasAny,
+    [selectedNode],
+  );
 
   const contextMenuPasteState = useMemo(() => {
     const copiedLabel = clipboard ? formatShortLabel(clipboard.node.text, 22) : undefined;
@@ -2907,6 +3056,8 @@ export default function App() {
         sidebarOpen={sidebarOpen}
         sidebarTab={sidebarTab}
         inspectorOpen={inspectorOpen}
+        detailsOpen={detailsOpen}
+        selectedHasDetails={selectedHasDetails}
         hasOpenMap={Boolean(activeMap)}
         updateStatus={updateStatus}
         onToggleSidebar={() => setSidebarOpen((v) => !v)}
@@ -2938,7 +3089,8 @@ export default function App() {
         }}
         onOpenUpdates={handleOpenUpdates}
         onOpenVaultModal={handleOpenVaultModal}
-        onToggleInspector={() => setInspectorOpen((v) => !v)}
+        onToggleDetails={handleToggleDetails}
+        onToggleInspector={handleToggleInspector}
       />
 
       {/* Left Floating Vault Explorer & Outline Sidebar */}
@@ -2981,6 +3133,7 @@ export default function App() {
           }}
           onToggleNodeCollapse={handleToggleCollapse}
           onOutlineNodeContextMenu={handleOpenOutlineNodeContextMenu}
+          onOpenNodeDetails={handleOpenNodeDetails}
         />
       )}
 
@@ -3026,6 +3179,7 @@ export default function App() {
             onNodeContextMenu={handleOpenNodeContextMenu}
             onCanvasContextMenu={handleOpenCanvasContextMenu}
             onJumpToLinkedPeer={handleJumpToLinkedPeer}
+            onOpenNodeDetails={handleOpenNodeDetails}
             viewportRef={viewportRef}
           />
 
@@ -3049,6 +3203,7 @@ export default function App() {
             canAddSibling={selectedId !== (effectiveRoot?.id ?? activeMap.root.id)}
             sidebarOpen={sidebarOpen}
             inspectorOpen={inspectorOpen}
+            detailsOpen={detailsOpen}
             onAddChild={() => handleAddChild()}
             onAddSibling={() => handleAddSibling(undefined, 'after')}
             onZoomIn={() => handleZoomBy(1.18)}
@@ -3056,6 +3211,27 @@ export default function App() {
             onResetZoom={() => setCamera((prev) => ({ ...prev, zoom: 1 }))}
             onFitToScreen={() => fitToScreen()}
           />
+
+          {detailsOpen && selectedNode && (
+            <NodeDetailsDrawer
+              ref={detailsDrawerRef}
+              vaultId={activeVault?.id ?? ''}
+              node={selectedNode}
+              positioned={selectedPositioned}
+              focusRequest={detailsFocusRequest}
+              isDesktopRuntime={backend.isDesktopRuntime()}
+              onUpdateNode={handleUpdateNode}
+              onOpenExternalUrl={(url) => void handleOpenExternalUrl(url)}
+              onPickAttachments={handlePickAttachments}
+              onAttachFileBytes={handleAttachFileBytes}
+              onReadAttachmentPreview={handleReadAttachmentPreview}
+              onOpenAttachment={(relPath) => void handleOpenAttachment(relPath)}
+              onRevealAttachment={(relPath) => void handleRevealAttachment(relPath)}
+              onSwitchToInspector={handleToggleInspector}
+              onClose={() => setDetailsOpen(false)}
+              onNotify={showToast}
+            />
+          )}
 
           {inspectorOpen && activeMapPath && (
             <Inspector
@@ -3075,6 +3251,7 @@ export default function App() {
               onDeleteNode={(id) => void handleDeleteNode(id)}
               onJumpToLinkedPeer={handleJumpToLinkedPeer}
               onUnlinkNode={handleUnlinkNode}
+              onOpenDetails={() => handleOpenNodeDetails(selectedIdRef.current)}
               onClose={() => setInspectorOpen(false)}
             />
           )}
@@ -3090,6 +3267,7 @@ export default function App() {
               onNewChild={(id) => handleAddChild(id)}
               onNewSibling={(id) => handleAddSibling(id, 'after')}
               onRename={(id) => handleStartEdit(id)}
+              onOpenDetails={(id) => handleOpenNodeDetails(id)}
               onCopy={(id) => {
                 handleCopyNode(id);
               }}
@@ -3214,7 +3392,8 @@ export default function App() {
             setSidebarTab((prev) => (prev === 'outline' ? 'vault' : 'outline'));
           }}
           onToggleSidebar={() => setSidebarOpen((v) => !v)}
-          onToggleInspector={() => setInspectorOpen((v) => !v)}
+          onToggleDetails={handleToggleDetails}
+          onToggleInspector={handleToggleInspector}
           onOpenExport={handleOpenExport}
           onOpenVaultModal={handleOpenVaultModal}
           onOpenShortcuts={() => setShortcutsOpen(true)}

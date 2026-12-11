@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -210,3 +211,98 @@ func TestBuildDarwinMenuOmitsConflictingMenusAndExternalLinks(t *testing.T) {
 		}
 	}
 }
+
+func TestAppNodeDetailsURLAndAttachments(t *testing.T) {
+	store, err := config.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	app := NewApp(vault.NewService(store))
+
+	var openedURL, openedFile, revealedFile string
+	app.openURLFn = func(raw string) error {
+		openedURL = raw
+		return nil
+	}
+	app.openFileFn = func(abs string) error {
+		openedFile = abs
+		return nil
+	}
+	app.revealFn = func(abs string) error {
+		revealedFile = abs
+		return nil
+	}
+
+	// OpenExternalURL allows safe schemes and rejects dangerous schemes.
+	if err := app.OpenExternalURL("https://example.com/docs"); err != nil {
+		t.Fatalf("OpenExternalURL valid https: %v", err)
+	}
+	if openedURL != "https://example.com/docs" {
+		t.Fatalf("openedURL = %q, want https://example.com/docs", openedURL)
+	}
+	if err := app.OpenExternalURL("mailto:hello@example.com"); err != nil {
+		t.Fatalf("OpenExternalURL valid mailto: %v", err)
+	}
+	if openedURL != "mailto:hello@example.com" {
+		t.Fatalf("openedURL = %q, want mailto:hello@example.com", openedURL)
+	}
+	for _, unsafe := range []string{"javascript:alert(1)", "file:///etc/passwd", "data:text/html,hi"} {
+		if err := app.OpenExternalURL(unsafe); err == nil {
+			t.Errorf("OpenExternalURL(%q) should have been rejected", unsafe)
+		}
+	}
+
+	// Create a vault and verify attachment bindings.
+	vaultDir := filepath.Join(t.TempDir(), "DetailsAppVault")
+	v, err := app.AddVault(vaultDir, "Details App Vault", true, false)
+	if err != nil {
+		t.Fatalf("AddVault: %v", err)
+	}
+
+	// PickAndAttachFiles fails cleanly before Wails desktop runtime starts.
+	if _, err := app.PickAndAttachFiles(v.ID); err == nil || !strings.Contains(err.Error(), "not ready") {
+		t.Fatalf("expected not-ready error from PickAndAttachFiles, got %v", err)
+	}
+
+	// Attach a safe PDF document and verify preview, open, and reveal.
+	pdfData := base64.StdEncoding.EncodeToString([]byte("%PDF-1.4\n%%EOF\n"))
+	pdfAtt, err := app.AttachFileBytes(v.ID, "roadmap.pdf", pdfData)
+	if err != nil {
+		t.Fatalf("AttachFileBytes(pdf): %v", err)
+	}
+	prev, err := app.ReadAttachmentPreview(v.ID, pdfAtt.Path)
+	if err != nil || !prev.Exists || prev.MimeType != "application/pdf" {
+		t.Fatalf("unexpected ReadAttachmentPreview: prev=%+v err=%v", prev, err)
+	}
+	if err := app.OpenAttachment(v.ID, pdfAtt.Path); err != nil {
+		t.Fatalf("OpenAttachment(pdf): %v", err)
+	}
+	if !strings.HasSuffix(filepath.ToSlash(openedFile), pdfAtt.Path) {
+		t.Fatalf("unexpected openedFile: %q", openedFile)
+	}
+	if err := app.RevealAttachment(v.ID, pdfAtt.Path); err != nil {
+		t.Fatalf("RevealAttachment(pdf): %v", err)
+	}
+	if !strings.HasSuffix(filepath.ToSlash(revealedFile), pdfAtt.Path) {
+		t.Fatalf("unexpected revealedFile: %q", revealedFile)
+	}
+
+	// Executable/script attachments may still be stored and revealed, but MUST NOT be launched directly.
+	for _, scriptName := range []string{"deploy.sh", "setup.exe", "run.command"} {
+		att, err := app.AttachFileBytes(v.ID, scriptName, base64.StdEncoding.EncodeToString([]byte("#!/bin/sh\necho hi\n")))
+		if err != nil {
+			t.Fatalf("AttachFileBytes(%s): %v", scriptName, err)
+		}
+		openedFile = ""
+		if err := app.OpenAttachment(v.ID, att.Path); err == nil {
+			t.Errorf("OpenAttachment(%s) should have blocked direct executable launch", scriptName)
+		}
+		if openedFile != "" {
+			t.Errorf("openFileFn was unexpectedly invoked for blocked file %s", scriptName)
+		}
+		if err := app.RevealAttachment(v.ID, att.Path); err != nil {
+			t.Errorf("RevealAttachment(%s) should still be allowed: %v", scriptName, err)
+		}
+	}
+}
+

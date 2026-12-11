@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -15,8 +18,11 @@ import (
 
 // App exposes local vault, mind map, and self-update operations to the Wails v3 desktop frontend.
 type App struct {
-	svc     *vault.Service
-	updater *update.Manager
+	svc        *vault.Service
+	updater    *update.Manager
+	openURLFn  func(string) error
+	openFileFn func(string) error
+	revealFn   func(string) error
 }
 
 // NewApp constructs a Wails-bound App service backed by the local vault service.
@@ -102,6 +108,22 @@ func (a *App) OpenReleaseURL(rawURL string) error {
 	return a.updater.OpenReleaseURL(rawURL)
 }
 
+// OpenExternalURL validates and opens an attached http, https, or mailto link in the user's default app.
+func (a *App) OpenExternalURL(rawURL string) error {
+	clean, err := vault.ValidateExternalURL(rawURL)
+	if err != nil {
+		return err
+	}
+	if a.openURLFn != nil {
+		return a.openURLFn(clean)
+	}
+	wailsApp := application.Get()
+	if wailsApp == nil {
+		return errors.New("desktop runtime is not ready")
+	}
+	return wailsApp.Browser.OpenURL(clean)
+}
+
 // PickVaultFolder opens the native OS folder chooser dialog so the user can pick a vault directory.
 func (a *App) PickVaultFolder(title string) (string, error) {
 	wailsApp := application.Get()
@@ -129,6 +151,120 @@ func (a *App) PickVaultFolder(title string) (string, error) {
 		return "", fmt.Errorf("open directory dialog: %w", err)
 	}
 	return selected, nil
+}
+
+// PickAndAttachFiles opens the native OS file picker and copies the selected files into the
+// vault's .yourmind/attachments directory, returning metadata ready to store on a node.
+func (a *App) PickAndAttachFiles(vaultID string) ([]model.NodeAttachment, error) {
+	wailsApp := application.Get()
+	if wailsApp == nil {
+		return nil, errors.New("desktop runtime is not ready")
+	}
+	dialog := wailsApp.Dialog.OpenFile().
+		SetTitle("Attach files to node").
+		SetMessage("Choose one or more files to copy into your vault").
+		CanChooseDirectories(false).
+		CanChooseFiles(true)
+	if win := wailsApp.Window.Current(); win != nil {
+		dialog.AttachToWindow(win)
+	}
+	selected, err := dialog.PromptForMultipleSelection()
+	if err != nil {
+		if strings.EqualFold(err.Error(), "cancelled by user") {
+			return []model.NodeAttachment{}, nil
+		}
+		return nil, fmt.Errorf("open file dialog: %w", err)
+	}
+	if len(selected) == 0 {
+		return []model.NodeAttachment{}, nil
+	}
+
+	attached := make([]model.NodeAttachment, 0, len(selected))
+	for _, srcPath := range selected {
+		item, addErr := a.svc.AddAttachmentFromPath(vaultID, srcPath)
+		if addErr != nil {
+			return attached, addErr
+		}
+		attached = append(attached, item)
+	}
+	return attached, nil
+}
+
+// AttachFileBytes stores a base64-encoded file payload (e.g. drag-and-drop or clipboard image)
+// inside the vault's .yourmind/attachments directory.
+func (a *App) AttachFileBytes(vaultID, fileName, dataBase64 string) (model.NodeAttachment, error) {
+	return a.svc.AddAttachmentBytes(vaultID, fileName, dataBase64)
+}
+
+// ReadAttachmentPreview checks whether a vault attachment exists and returns its metadata
+// plus an inline data URL for previewable images.
+func (a *App) ReadAttachmentPreview(vaultID, relPath string) (model.AttachmentPreview, error) {
+	return a.svc.ReadAttachmentPreview(vaultID, relPath)
+}
+
+// OpenAttachment opens a vault attachment in the user's default OS application after validating
+// vault containment and blocking direct execution of script/executable launcher extensions.
+func (a *App) OpenAttachment(vaultID, relPath string) error {
+	absPath, err := a.svc.ResolveAttachmentPath(vaultID, relPath)
+	if err != nil {
+		return err
+	}
+	if isBlockedExecutableExt(absPath) {
+		return errors.New("for safety, executable or script files cannot be launched directly; use Reveal in folder instead")
+	}
+	if a.openFileFn != nil {
+		return a.openFileFn(absPath)
+	}
+	wailsApp := application.Get()
+	if wailsApp == nil {
+		return errors.New("desktop runtime is not ready")
+	}
+	return wailsApp.Browser.OpenFile(absPath)
+}
+
+// RevealAttachment highlights a vault attachment inside the OS file manager (Finder / Explorer / Files).
+func (a *App) RevealAttachment(vaultID, relPath string) error {
+	absPath, err := a.svc.ResolveAttachmentPath(vaultID, relPath)
+	if err != nil {
+		return err
+	}
+	if a.revealFn != nil {
+		return a.revealFn(absPath)
+	}
+	switch runtime.GOOS {
+	case "darwin":
+		cmd := exec.Command("open", "-R", "--", absPath)
+		if err := cmd.Start(); err != nil {
+			return fmt.Errorf("reveal attachment: %w", err)
+		}
+		go func() { _ = cmd.Wait() }()
+		return nil
+	case "windows":
+		cmd := exec.Command("explorer.exe", "/select,"+absPath)
+		if err := cmd.Start(); err != nil {
+			return fmt.Errorf("reveal attachment: %w", err)
+		}
+		go func() { _ = cmd.Wait() }()
+		return nil
+	default:
+		wailsApp := application.Get()
+		if wailsApp == nil {
+			return errors.New("desktop runtime is not ready")
+		}
+		return wailsApp.Browser.OpenFile(filepath.Dir(absPath))
+	}
+}
+
+func isBlockedExecutableExt(absPath string) bool {
+	switch strings.ToLower(filepath.Ext(absPath)) {
+	case ".exe", ".bat", ".cmd", ".com", ".msi", ".scr", ".pif", ".cpl",
+		".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh", ".ps1", ".hta", ".reg",
+		".command", ".action", ".workflow", ".app", ".pkg", ".dmg",
+		".lnk", ".url", ".desktop", ".sh", ".csh", ".zsh", ".fish", ".ksh", ".jar":
+		return true
+	default:
+		return false
+	}
 }
 
 // AddVault registers an existing or new folder on disk as a vault and makes it active.

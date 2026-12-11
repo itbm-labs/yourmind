@@ -6,6 +6,7 @@ interface BottomBarProps {
   canAddSibling: boolean;
   sidebarOpen: boolean;
   inspectorOpen: boolean;
+  detailsOpen: boolean;
   onAddChild: () => void;
   onAddSibling: () => void;
   onZoomIn: () => void;
@@ -19,6 +20,7 @@ export const BottomBar: React.FC<BottomBarProps> = ({
   canAddSibling,
   sidebarOpen,
   inspectorOpen,
+  detailsOpen,
   onAddChild,
   onAddSibling,
   onZoomIn,
@@ -27,7 +29,7 @@ export const BottomBar: React.FC<BottomBarProps> = ({
   onFitToScreen,
 }) => {
   const leftOffset = sidebarOpen ? 286 : 0;
-  const rightOffset = inspectorOpen ? 298 : 0;
+  const rightOffset = detailsOpen ? 412 : inspectorOpen ? 298 : 0;
   const shiftX = (leftOffset - rightOffset) / 2;
 
   return (

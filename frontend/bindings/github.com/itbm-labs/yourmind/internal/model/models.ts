@@ -21,6 +21,17 @@ export interface AppState {
 }
 
 /**
+ * AttachmentPreview describes whether a vault attachment exists on disk, along with its
+ * metadata and an optional inline data URL for image thumbnails/lightbox previews.
+ */
+export interface AttachmentPreview {
+    "exists": boolean;
+    "mimeType"?: string;
+    "size"?: number;
+    "dataUrl"?: string;
+}
+
+/**
  * MapSettings configures visual layout, lines, theme, typography, and canvas surface per map.
  */
 export interface MapSettings {
@@ -76,6 +87,21 @@ export interface Node {
     "text": string;
 
     /**
+     * optional Markdown note attached to the node
+     */
+    "note"?: string;
+
+    /**
+     * optional external links attached to the node
+     */
+    "links"?: NodeLink[] | null;
+
+    /**
+     * optional vault-stored file attachments
+     */
+    "attachments"?: NodeAttachment[] | null;
+
+    /**
      * left | right (used by depth-1 branches in mindmap layout)
      */
     "side"?: string;
@@ -100,6 +126,48 @@ export interface Node {
      */
     "linkTo"?: string;
     "children"?: (Node | null)[] | null;
+}
+
+/**
+ * NodeAttachment represents a local file stored inside the vault's attachments folder
+ * and referenced by a mind map node.
+ */
+export interface NodeAttachment {
+    "id": string;
+
+    /**
+     * original display filename
+     */
+    "name": string;
+
+    /**
+     * vault-relative slash path inside .yourmind/attachments/
+     */
+    "path": string;
+
+    /**
+     * detected MIME type
+     */
+    "mimeType"?: string;
+
+    /**
+     * file size in bytes
+     */
+    "size"?: number;
+
+    /**
+     * RFC3339 timestamp
+     */
+    "addedAt"?: string;
+}
+
+/**
+ * NodeLink represents an external URL (http, https, or mailto) attached to a mind map node.
+ */
+export interface NodeLink {
+    "id": string;
+    "url": string;
+    "title"?: string;
 }
 
 /**

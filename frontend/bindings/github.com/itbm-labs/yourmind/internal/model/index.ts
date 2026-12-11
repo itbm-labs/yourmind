@@ -3,9 +3,12 @@
 
 export type {
     AppState,
+    AttachmentPreview,
     MapSettings,
     MindMap,
     Node,
+    NodeAttachment,
+    NodeLink,
     OpenMapResponse,
     TreeEntry,
     UpdateStatus,

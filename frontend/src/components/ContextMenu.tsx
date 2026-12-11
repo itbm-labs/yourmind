@@ -8,6 +8,7 @@ import {
   Copy,
   CopyPlus,
   CornerDownRight,
+  FileText,
   Focus,
   FoldVertical,
   Link2,
@@ -33,6 +34,7 @@ export interface NodeContextMenuState {
   hasChildren: boolean;
   isCollapsed: boolean;
   isFocused: boolean;
+  hasDetails: boolean;
   linkRole: NodeLinkRole;
   linkCount: number;
 }
@@ -68,6 +70,7 @@ interface ContextMenuProps {
   onNewChild: (instanceId: string) => void;
   onNewSibling: (instanceId: string) => void;
   onRename: (instanceId: string) => void;
+  onOpenDetails: (instanceId: string) => void;
   onCopy: (instanceId: string) => void;
   onCut: (instanceId: string) => void;
   onPaste: (targetInstanceId: string) => void;
@@ -101,6 +104,7 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
   onNewChild,
   onNewSibling,
   onRename,
+  onOpenDetails,
   onCopy,
   onCut,
   onPaste,
@@ -125,6 +129,7 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
   const mod = mac ? '⌘' : 'Ctrl+';
   const shift = mac ? '⇧' : 'Shift+';
   const delKey = mac ? '⌫' : 'Del';
+  const enterKey = mac ? '⏎' : 'Enter';
 
   const rows: MenuRow[] =
     menu.kind === 'node'
@@ -150,6 +155,13 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
             shortcut: 'F2',
             icon: <Pencil size={14} />,
             run: () => onRename(menu.instanceId),
+          },
+          {
+            id: 'details',
+            label: menu.hasDetails ? 'Edit details…' : 'Add details (notes, links, files)…',
+            shortcut: `${mod}${enterKey}`,
+            icon: <FileText size={14} />,
+            run: () => onOpenDetails(menu.instanceId),
           },
           { sep: true, id: 'sep-clip' },
           {

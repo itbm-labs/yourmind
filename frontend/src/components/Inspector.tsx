@@ -2,11 +2,15 @@ import React, { useState } from 'react';
 import {
   ArrowLeftRight,
   Check,
+  ChevronRight,
   Copy,
+  FileText,
   Focus,
   FoldVertical,
+  Globe,
   Link2,
   Palette,
+  Paperclip,
   Trash2,
   Unlink,
   X,
@@ -24,7 +28,7 @@ import type {
 } from '../types/mindmap';
 import type { PositionedNode } from '../state/layoutEngine';
 import { COLOR_THEMES, DEFAULT_CUSTOM_PALETTE, getActivePalette } from '../state/themes';
-import { countNodes } from '../state/treeOps';
+import { countNodes, getNodeDetailsSummary } from '../state/treeOps';
 import { LAYOUT_OPTIONS, LayoutIconSvg } from './TopBar';
 
 interface InspectorProps {
@@ -44,6 +48,7 @@ interface InspectorProps {
   onDeleteNode: (id: string) => void;
   onJumpToLinkedPeer: (instanceId: string) => void;
   onUnlinkNode: (instanceId: string) => void;
+  onOpenDetails: () => void;
   onClose: () => void;
 }
 
@@ -100,6 +105,7 @@ export const Inspector: React.FC<InspectorProps> = ({
   onDeleteNode,
   onJumpToLinkedPeer,
   onUnlinkNode,
+  onOpenDetails,
   onClose,
 }) => {
   const [tab, setTab] = useState<'node' | 'map'>('node');
@@ -132,6 +138,7 @@ export const Inspector: React.FC<InspectorProps> = ({
   const linkRole = selectedPositioned?.linkRole ?? 'none';
   const hasChildren = selectedPositioned?.hasChildren ?? (selectedNode?.children?.length ?? 0) > 0;
   const isCollapsed = selectedPositioned?.collapsed ?? Boolean(selectedNode?.collapsed);
+  const detailsSummary = getNodeDetailsSummary(selectedNode);
 
   const handleSelectTheme = (id: ThemeId) => {
     if (id === 'custom') {
@@ -203,8 +210,8 @@ export const Inspector: React.FC<InspectorProps> = ({
                     </span>
                   </div>
                   <p className="section-hint">
-                    Edits to text or child nodes stay live-synchronised across every linked copy in
-                    this map.
+                    Edits to text, details, or child nodes stay live-synchronised across every
+                    linked copy in this map.
                   </p>
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                     {(linkRole === 'alias' || linkRole === 'source') && (
@@ -233,6 +240,53 @@ export const Inspector: React.FC<InspectorProps> = ({
                 </div>
               </div>
             )}
+
+            {/* Node Details Shortcut Card */}
+            <div className="inspector-section">
+              <span className="section-label">Details</span>
+              <button
+                type="button"
+                className="inspector-details-btn"
+                onClick={onOpenDetails}
+              >
+                <div className="inspector-details-copy">
+                  <span className="inspector-details-title">
+                    {detailsSummary.hasAny ? 'Notes, links & attachments' : 'Attach details…'}
+                  </span>
+                  {detailsSummary.hasAny ? (
+                    <span className="inspector-details-badges">
+                      {detailsSummary.hasNote && (
+                        <span className="inspector-detail-chip">
+                          <FileText size={11} />
+                          <span>Note</span>
+                        </span>
+                      )}
+                      {detailsSummary.linkCount > 0 && (
+                        <span className="inspector-detail-chip">
+                          <Globe size={11} />
+                          <span>
+                            {detailsSummary.linkCount}{' '}
+                            {detailsSummary.linkCount === 1 ? 'link' : 'links'}
+                          </span>
+                        </span>
+                      )}
+                      {detailsSummary.attachmentCount > 0 && (
+                        <span className="inspector-detail-chip">
+                          <Paperclip size={11} />
+                          <span>
+                            {detailsSummary.attachmentCount}{' '}
+                            {detailsSummary.attachmentCount === 1 ? 'file' : 'files'}
+                          </span>
+                        </span>
+                      )}
+                    </span>
+                  ) : (
+                    <span className="section-hint">Markdown notes, links, or local files</span>
+                  )}
+                </div>
+                <ChevronRight size={15} style={{ color: 'var(--text-muted)', flexShrink: 0 }} />
+              </button>
+            </div>
 
             {/* Branch Colour */}
             <div className="inspector-section">

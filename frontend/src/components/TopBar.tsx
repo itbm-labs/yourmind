@@ -5,6 +5,7 @@ import {
   ChevronDown,
   Command,
   Download,
+  FileText,
   FolderOpen,
   HelpCircle,
   ListTree,
@@ -87,6 +88,8 @@ interface TopBarProps {
   sidebarOpen: boolean;
   sidebarTab: 'vault' | 'outline';
   inspectorOpen: boolean;
+  detailsOpen: boolean;
+  selectedHasDetails: boolean;
   hasOpenMap: boolean;
   updateStatus: UpdateStatus | null;
   onToggleSidebar: () => void;
@@ -103,6 +106,7 @@ interface TopBarProps {
   onOpenShortcuts: () => void;
   onOpenUpdates: () => void;
   onOpenVaultModal: () => void;
+  onToggleDetails: () => void;
   onToggleInspector: () => void;
 }
 
@@ -118,6 +122,8 @@ export const TopBar: React.FC<TopBarProps> = ({
   sidebarOpen,
   sidebarTab,
   inspectorOpen,
+  detailsOpen,
+  selectedHasDetails,
   hasOpenMap,
   updateStatus,
   onToggleSidebar,
@@ -134,6 +140,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onOpenShortcuts,
   onOpenUpdates,
   onOpenVaultModal,
+  onToggleDetails,
   onToggleInspector,
 }) => {
   const [editingForPath, setEditingForPath] = useState<string | null>(null);
@@ -452,6 +459,17 @@ export const TopBar: React.FC<TopBarProps> = ({
         >
           <Download size={14} />
           <span>Export</span>
+        </button>
+
+        <button
+          id="btn-toggle-details"
+          className={`icon-btn details-toggle-btn ${detailsOpen ? 'active' : ''}`}
+          title="Node details — notes, links & attachments (Ctrl+Enter)"
+          disabled={!hasOpenMap}
+          onClick={onToggleDetails}
+        >
+          <FileText size={15.5} />
+          {selectedHasDetails && !detailsOpen && <span className="details-has-dot" />}
         </button>
 
         <button

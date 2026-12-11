@@ -1,12 +1,17 @@
 package vault
 
 import (
+	"bytes"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"mime"
+	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -23,14 +28,22 @@ import (
 )
 
 const (
-	maxMapFileBytes  = 10 << 20 // 10 MiB
-	maxScanDepth     = 64
-	maxScanEntries   = 20000
-	maxTreeDepth     = 256
-	maxNodeCount     = 25000
-	maxDedupAttempts = 10000
-	maxSegmentBytes  = 180
-	maxCustomPalette = 64
+	maxMapFileBytes       = 10 << 20 // 10 MiB
+	maxScanDepth          = 64
+	maxScanEntries        = 20000
+	maxTreeDepth          = 256
+	maxNodeCount          = 25000
+	maxDedupAttempts      = 10000
+	maxSegmentBytes       = 180
+	maxCustomPalette      = 64
+	maxNodeNoteBytes      = 200 << 10 // 200 KiB per node Markdown note
+	maxNodeLinks          = 100
+	maxNodeAttachments    = 100
+	maxLinkURLBytes       = 4096
+	maxLinkTitleBytes     = 240
+	maxAttachmentBytes    = 50 << 20 // 50 MiB from local file chooser
+	maxAttachmentRPCBytes = 25 << 20 // 25 MiB via drag/drop or clipboard paste
+	maxPreviewImageBytes  = 10 << 20 // 10 MiB inline thumbnail/lightbox preview
 )
 
 var hexColorRe = regexp.MustCompile(`^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$`)
@@ -988,6 +1001,493 @@ func (s *Service) DeleteEntry(vaultID, relPath string) error {
 	return nil
 }
 
+// ValidateExternalURL validates that rawURL is a safe external link (http, https, or mailto)
+// without control characters or disallowed schemes (such as javascript:, file:, or data:).
+func ValidateExternalURL(rawURL string) (string, error) {
+	if strings.ContainsRune(rawURL, '\x00') {
+		return "", errors.New("link URL contains invalid NUL byte")
+	}
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return "", errors.New("link URL cannot be empty")
+	}
+	if len(trimmed) > maxLinkURLBytes {
+		return "", fmt.Errorf("link URL exceeds maximum length of %d bytes", maxLinkURLBytes)
+	}
+	for _, r := range trimmed {
+		if r < 0x20 || r == 0x7f || r == ' ' || r == '\t' || r == '\n' || r == '\r' {
+			return "", errors.New("link URL contains invalid whitespace or control characters")
+		}
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		return "", fmt.Errorf("invalid link URL: %w", err)
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	switch scheme {
+	case "http", "https":
+		if strings.TrimSpace(parsed.Host) == "" {
+			return "", errors.New("link URL must include a host")
+		}
+	case "mailto":
+		if strings.TrimSpace(parsed.Opaque) == "" {
+			return "", errors.New("mailto link must include an email address")
+		}
+	default:
+		return "", fmt.Errorf("unsupported link scheme %q (only http, https, and mailto are allowed)", parsed.Scheme)
+	}
+	return trimmed, nil
+}
+
+// NormaliseAttachmentPath validates that rel points to a single regular file directly inside
+// the vault's .yourmind/attachments directory, rejecting traversal, symlinks, dot-files, and .tmp files.
+func NormaliseAttachmentPath(rel string) (string, error) {
+	if strings.ContainsRune(rel, '\x00') {
+		return "", errors.New("invalid attachment path: contains NUL byte")
+	}
+	trimmed := strings.TrimSpace(rel)
+	if trimmed == "" {
+		return "", errors.New("attachment path cannot be empty")
+	}
+	replaced := strings.ReplaceAll(trimmed, "\\", "/")
+	if strings.HasPrefix(replaced, "/") || filepath.IsAbs(trimmed) {
+		return "", errors.New("attachment path must be relative to vault root")
+	}
+	prefix := model.AttachmentsDirRel + "/"
+	if !strings.HasPrefix(replaced, prefix) {
+		return "", fmt.Errorf("attachment path must reside inside %s/", model.AttachmentsDirRel)
+	}
+	fileName := strings.TrimPrefix(replaced, prefix)
+	if fileName == "" || strings.Contains(fileName, "/") {
+		return "", errors.New("attachment path must reference a single file inside the attachments folder")
+	}
+	if fileName == "." || fileName == ".." || strings.HasPrefix(fileName, ".") {
+		return "", errors.New("invalid attachment filename")
+	}
+	if strings.HasSuffix(strings.ToLower(fileName), ".tmp") {
+		return "", errors.New("temporary files are not valid attachments")
+	}
+	if len(fileName) > maxSegmentBytes {
+		return "", errors.New("attachment filename is too long")
+	}
+	for _, r := range fileName {
+		if r < 0x20 || r == 0x7f {
+			return "", errors.New("attachment filename contains control characters")
+		}
+	}
+	joined := prefix + fileName
+	if !filepath.IsLocal(filepath.FromSlash(joined)) {
+		return "", errors.New("invalid attachment path outside vault directory")
+	}
+	return joined, nil
+}
+
+// AddAttachmentFromPath copies an existing local file into the vault's .yourmind/attachments folder.
+func (s *Service) AddAttachmentFromPath(vaultID, sourceAbsPath string) (model.NodeAttachment, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if strings.ContainsRune(sourceAbsPath, '\x00') {
+		return model.NodeAttachment{}, errors.New("file path contains invalid NUL byte")
+	}
+	cleaned := strings.TrimSpace(sourceAbsPath)
+	if cleaned == "" {
+		return model.NodeAttachment{}, errors.New("file path cannot be empty")
+	}
+
+	_, r, err := s.openVaultRoot(vaultID)
+	if err != nil {
+		return model.NodeAttachment{}, err
+	}
+	defer r.Close()
+
+	src, err := os.Open(cleaned)
+	if err != nil {
+		return model.NodeAttachment{}, fmt.Errorf("open source file: %w", err)
+	}
+	defer src.Close()
+
+	info, err := src.Stat()
+	if err != nil {
+		return model.NodeAttachment{}, fmt.Errorf("inspect source file: %w", err)
+	}
+	if info.IsDir() || !info.Mode().IsRegular() {
+		return model.NodeAttachment{}, errors.New("only regular files can be attached")
+	}
+	if info.Size() > maxAttachmentBytes {
+		return model.NodeAttachment{}, fmt.Errorf("file exceeds maximum attachment size of %d MiB", maxAttachmentBytes>>20)
+	}
+
+	return writeAttachmentAtomicInRoot(r, filepath.Base(cleaned), src, maxAttachmentBytes)
+}
+
+// AddAttachmentBytes writes a base64-encoded file payload (e.g. from drag-and-drop or clipboard paste)
+// into the vault's .yourmind/attachments folder.
+func (s *Service) AddAttachmentBytes(vaultID, fileName, dataBase64 string) (model.NodeAttachment, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	_, r, err := s.openVaultRoot(vaultID)
+	if err != nil {
+		return model.NodeAttachment{}, err
+	}
+	defer r.Close()
+
+	cleanB64 := strings.TrimSpace(dataBase64)
+	if base64.StdEncoding.DecodedLen(len(cleanB64)) > maxAttachmentRPCBytes+4 {
+		return model.NodeAttachment{}, fmt.Errorf("file exceeds maximum upload size of %d MiB", maxAttachmentRPCBytes>>20)
+	}
+	decoded, err := base64.StdEncoding.DecodeString(cleanB64)
+	if err != nil {
+		return model.NodeAttachment{}, fmt.Errorf("decode attachment data: %w", err)
+	}
+	if int64(len(decoded)) > maxAttachmentRPCBytes {
+		return model.NodeAttachment{}, fmt.Errorf("file exceeds maximum upload size of %d MiB", maxAttachmentRPCBytes>>20)
+	}
+
+	return writeAttachmentAtomicInRoot(r, fileName, bytes.NewReader(decoded), maxAttachmentRPCBytes)
+}
+
+// ReadAttachmentPreview checks whether an attachment exists inside the vault and returns its metadata
+// plus an inline data URL when the file is a previewable image within the preview size limit.
+func (s *Service) ReadAttachmentPreview(vaultID, relPath string) (model.AttachmentPreview, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	norm, err := NormaliseAttachmentPath(relPath)
+	if err != nil {
+		return model.AttachmentPreview{}, err
+	}
+
+	_, r, err := s.openVaultRoot(vaultID)
+	if err != nil {
+		return model.AttachmentPreview{}, err
+	}
+	defer r.Close()
+
+	if err := checkNoSymlinksInRoot(r, norm); err != nil {
+		return model.AttachmentPreview{}, err
+	}
+
+	f, err := r.Open(filepath.FromSlash(norm))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return model.AttachmentPreview{Exists: false}, nil
+		}
+		return model.AttachmentPreview{}, fmt.Errorf("open attachment: %w", err)
+	}
+	defer f.Close()
+
+	info, err := f.Stat()
+	if err != nil {
+		return model.AttachmentPreview{}, fmt.Errorf("inspect attachment: %w", err)
+	}
+	if info.IsDir() || !info.Mode().IsRegular() {
+		return model.AttachmentPreview{Exists: false}, nil
+	}
+
+	var head [512]byte
+	n, rerr := f.Read(head[:])
+	if rerr != nil && !errors.Is(rerr, io.EOF) {
+		return model.AttachmentPreview{}, fmt.Errorf("read attachment header: %w", rerr)
+	}
+	mimeType := detectAttachmentMime(path.Base(norm), head[:n])
+
+	preview := model.AttachmentPreview{
+		Exists:   true,
+		MimeType: mimeType,
+		Size:     info.Size(),
+	}
+
+	if isPreviewableImageMime(mimeType) && info.Size() <= maxPreviewImageBytes {
+		rest, err := io.ReadAll(io.LimitReader(f, maxPreviewImageBytes-int64(n)+1))
+		if err != nil {
+			return model.AttachmentPreview{}, fmt.Errorf("read attachment image: %w", err)
+		}
+		if int64(n)+int64(len(rest)) <= maxPreviewImageBytes {
+			full := make([]byte, n+len(rest))
+			copy(full, head[:n])
+			copy(full[n:], rest)
+			preview.DataURL = "data:" + mimeType + ";base64," + base64.StdEncoding.EncodeToString(full)
+		}
+	}
+
+	return preview, nil
+}
+
+// ResolveAttachmentPath validates a vault-relative attachment path and returns its canonical
+// absolute path on disk after verifying it is a regular file contained inside the vault root.
+func (s *Service) ResolveAttachmentPath(vaultID, relPath string) (string, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	norm, err := NormaliseAttachmentPath(relPath)
+	if err != nil {
+		return "", err
+	}
+
+	_, canonRoot, err := s.resolveVault(vaultID)
+	if err != nil {
+		return "", err
+	}
+	r, err := os.OpenRoot(canonRoot)
+	if err != nil {
+		return "", fmt.Errorf("open vault root: %w", err)
+	}
+	defer r.Close()
+
+	if err := checkNoSymlinksInRoot(r, norm); err != nil {
+		return "", err
+	}
+
+	fi, err := r.Lstat(filepath.FromSlash(norm))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", notFoundError{msg: fmt.Sprintf("attachment %q not found in vault", path.Base(norm))}
+		}
+		return "", fmt.Errorf("inspect attachment: %w", err)
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		return "", errors.New("symbolic links inside vault are not allowed")
+	}
+	if fi.IsDir() || !fi.Mode().IsRegular() {
+		return "", errors.New("attachment path is not a regular file")
+	}
+
+	abs := filepath.Clean(filepath.Join(canonRoot, filepath.FromSlash(norm)))
+	if !isPathWithinRoot(canonRoot, abs) {
+		return "", errors.New("attachment path escapes vault directory")
+	}
+	resolved, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return "", fmt.Errorf("resolve attachment path: %w", err)
+	}
+	resolved = filepath.Clean(resolved)
+	if !isPathWithinRoot(canonRoot, resolved) {
+		return "", errors.New("attachment path escapes vault directory")
+	}
+	return resolved, nil
+}
+
+func ensureAttachmentsDirInRoot(r *os.Root) error {
+	return ensureDirInRoot(r, model.AttachmentsDirRel)
+}
+
+func buildAttachmentFilename(origName string) (displayName string, stem string, ext string) {
+	base := filepath.Base(strings.ReplaceAll(strings.TrimSpace(origName), "\\", "/"))
+	base = strings.TrimSpace(stripControlChars(base))
+	if base == "" || base == "." || base == ".." || base == "/" {
+		base = "attachment"
+	}
+
+	rawExt := filepath.Ext(base)
+	rawStem := strings.TrimSuffix(base, rawExt)
+	if isSafeAttachmentExt(rawExt) {
+		ext = strings.ToLower(rawExt)
+	} else {
+		rawStem = base
+	}
+
+	cleanStem, err := sanitiseSegment(rawStem)
+	if err != nil {
+		cleanStem = "attachment"
+	}
+	const maxStemBytes = 110
+	if len(cleanStem) > maxStemBytes {
+		cleanStem = trimDotsAndSpaces(truncateUTF8Bytes(cleanStem, maxStemBytes))
+		if cleanStem == "" {
+			cleanStem = "attachment"
+		}
+	}
+
+	displayName = base
+	if len(displayName) > maxSegmentBytes {
+		displayName = truncateUTF8Bytes(displayName, maxSegmentBytes)
+	}
+	return displayName, cleanStem, ext
+}
+
+func isSafeAttachmentExt(ext string) bool {
+	if len(ext) < 2 || len(ext) > 16 || ext[0] != '.' {
+		return false
+	}
+	if strings.EqualFold(ext, ".tmp") {
+		return false
+	}
+	for i := 1; i < len(ext); i++ {
+		c := ext[i]
+		isAlphaNum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+		if !isAlphaNum && c != '_' && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+func detectAttachmentMime(fileName string, header []byte) string {
+	ext := strings.ToLower(filepath.Ext(fileName))
+	switch ext {
+	case ".svg":
+		return "image/svg+xml"
+	case ".png":
+		return "image/png"
+	case ".jpg", ".jpeg":
+		return "image/jpeg"
+	case ".gif":
+		return "image/gif"
+	case ".webp":
+		return "image/webp"
+	case ".bmp":
+		return "image/bmp"
+	case ".pdf":
+		return "application/pdf"
+	case ".md", ".markdown":
+		return "text/markdown"
+	case ".json":
+		return "application/json"
+	case ".txt":
+		return "text/plain"
+	case ".csv":
+		return "text/csv"
+	}
+	if ext != "" {
+		if byExt := mime.TypeByExtension(ext); byExt != "" {
+			if semi := strings.IndexByte(byExt, ';'); semi >= 0 {
+				byExt = strings.TrimSpace(byExt[:semi])
+			}
+			if byExt != "" {
+				return byExt
+			}
+		}
+	}
+	if len(header) > 0 {
+		detected := http.DetectContentType(header)
+		if semi := strings.IndexByte(detected, ';'); semi >= 0 {
+			detected = strings.TrimSpace(detected[:semi])
+		}
+		if detected != "" {
+			return detected
+		}
+	}
+	return "application/octet-stream"
+}
+
+func isPreviewableImageMime(mimeType string) bool {
+	switch strings.ToLower(strings.TrimSpace(mimeType)) {
+	case "image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp", "image/svg+xml":
+		return true
+	default:
+		return false
+	}
+}
+
+func writeAttachmentAtomicInRoot(r *os.Root, origName string, src io.Reader, maxBytes int64) (model.NodeAttachment, error) {
+	if err := ensureAttachmentsDirInRoot(r); err != nil {
+		return model.NodeAttachment{}, fmt.Errorf("prepare attachments folder: %w", err)
+	}
+
+	displayName, stem, ext := buildAttachmentFilename(origName)
+
+	var head [512]byte
+	headN, headErr := io.ReadFull(src, head[:])
+	if headErr != nil && !errors.Is(headErr, io.EOF) && !errors.Is(headErr, io.ErrUnexpectedEOF) {
+		return model.NodeAttachment{}, fmt.Errorf("read attachment data: %w", headErr)
+	}
+	headerSlice := head[:headN]
+	mimeType := detectAttachmentMime(displayName, headerSlice)
+
+	var tmpFile *os.File
+	var tmpRel string
+	for attempt := 0; attempt < 32; attempt++ {
+		tmpRel = path.Join(model.AttachmentsDirRel, fmt.Sprintf(".ymind-att-%s.tmp", randHex(8)))
+		var oerr error
+		tmpFile, oerr = r.OpenFile(filepath.FromSlash(tmpRel), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if oerr == nil {
+			break
+		}
+		if !errors.Is(oerr, os.ErrExist) {
+			return model.NodeAttachment{}, fmt.Errorf("create temp attachment file: %w", oerr)
+		}
+	}
+	if tmpFile == nil {
+		return model.NodeAttachment{}, errors.New("create temp attachment file: could not allocate unique temp filename")
+	}
+
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = r.Remove(filepath.FromSlash(tmpRel))
+		}
+	}()
+
+	var written int64
+	if headN > 0 {
+		if int64(headN) > maxBytes {
+			_ = tmpFile.Close()
+			return model.NodeAttachment{}, fmt.Errorf("file exceeds maximum attachment size of %d MiB", maxBytes>>20)
+		}
+		n, err := tmpFile.Write(headerSlice)
+		if err != nil {
+			_ = tmpFile.Close()
+			return model.NodeAttachment{}, fmt.Errorf("write attachment: %w", err)
+		}
+		written += int64(n)
+	}
+
+	if headErr == nil {
+		remaining := maxBytes - written
+		copied, err := io.Copy(tmpFile, io.LimitReader(src, remaining+1))
+		if err != nil {
+			_ = tmpFile.Close()
+			return model.NodeAttachment{}, fmt.Errorf("write attachment: %w", err)
+		}
+		written += copied
+		if written > maxBytes {
+			_ = tmpFile.Close()
+			return model.NodeAttachment{}, fmt.Errorf("file exceeds maximum attachment size of %d MiB", maxBytes>>20)
+		}
+	}
+
+	if err := tmpFile.Sync(); err != nil {
+		_ = tmpFile.Close()
+		return model.NodeAttachment{}, fmt.Errorf("sync attachment file: %w", err)
+	}
+	if err := tmpFile.Close(); err != nil {
+		return model.NodeAttachment{}, fmt.Errorf("close attachment file: %w", err)
+	}
+
+	var destRel string
+	for attempt := 0; attempt < 64; attempt++ {
+		candidateName := fmt.Sprintf("%s-%s%s", stem, randHex(4), ext)
+		candidateRel := path.Join(model.AttachmentsDirRel, candidateName)
+		_, lerr := r.Lstat(filepath.FromSlash(candidateRel))
+		if errors.Is(lerr, os.ErrNotExist) {
+			destRel = candidateRel
+			break
+		}
+		if lerr != nil {
+			return model.NodeAttachment{}, fmt.Errorf("check attachment destination: %w", lerr)
+		}
+	}
+	if destRel == "" {
+		return model.NodeAttachment{}, errors.New("could not allocate unique attachment filename")
+	}
+
+	if err := r.Rename(filepath.FromSlash(tmpRel), filepath.FromSlash(destRel)); err != nil {
+		return model.NodeAttachment{}, fmt.Errorf("commit attachment file: %w", err)
+	}
+	cleanup = false
+
+	return model.NodeAttachment{
+		ID:       "att_" + shortID(),
+		Name:     displayName,
+		Path:     destRel,
+		MimeType: mimeType,
+		Size:     written,
+		AddedAt:  time.Now().UTC().Format(time.RFC3339),
+	}, nil
+}
+
 func (s *Service) seedWelcomeMapsLocked(vaultID string) error {
 	now := time.Now().UTC().Format(time.RFC3339)
 
@@ -1042,6 +1542,18 @@ func (s *Service) seedWelcomeMapsLocked(vaultID string) error {
 						{ID: "n_v1", Text: "Live Outline panel"},
 						{ID: "n_v2", Text: "Focus branch (Ctrl+.)"},
 						{ID: "n_v3", Text: "Command palette (Ctrl+K)"},
+						{
+							ID:   "n_v4",
+							Text: "Node details (Ctrl+Enter)",
+							Note: "### Rich node details\n\nAttach **Markdown notes**, reference links, and local files to any node without cluttering your mind map.\n\n- [x] Full Markdown formatting & checklists\n- [x] Clickable web links\n- [ ] Drag & drop local attachments into your vault",
+							Links: []model.NodeLink{
+								{
+									ID:    "lnk_welcome",
+									Title: "Markdown Guide",
+									URL:   "https://www.markdownguide.org/basic-syntax/",
+								},
+							},
+						},
 					},
 				},
 			},
@@ -1460,6 +1972,9 @@ func sanitiseNodeLinks(root *model.Node) {
 		}
 		n.LinkTo = target.ID
 		n.Text = target.Text
+		n.Note = ""
+		n.Links = nil
+		n.Attachments = nil
 		n.Children = nil
 	}
 }
@@ -1560,6 +2075,10 @@ func cloneAndValidateNode(node *model.Node, depth int, count *int, seenIDs map[s
 		linkTo = ""
 	}
 
+	note := sanitiseNodeNote(node.Note)
+	links := sanitiseNodeLinksList(node.Links)
+	attachments := sanitiseNodeAttachmentsList(node.Attachments)
+
 	var cleanChildren []*model.Node
 	if len(node.Children) > 0 {
 		cleanChildren = make([]*model.Node, 0, len(node.Children))
@@ -1579,15 +2098,145 @@ func cloneAndValidateNode(node *model.Node, depth int, count *int, seenIDs map[s
 	}
 
 	return &model.Node{
-		ID:        id,
-		Text:      node.Text,
-		Side:      side,
-		Color:     color,
-		Shape:     shape,
-		Collapsed: node.Collapsed,
-		LinkTo:    linkTo,
-		Children:  cleanChildren,
+		ID:          id,
+		Text:        node.Text,
+		Note:        note,
+		Links:       links,
+		Attachments: attachments,
+		Side:        side,
+		Color:       color,
+		Shape:       shape,
+		Collapsed:   node.Collapsed,
+		LinkTo:      linkTo,
+		Children:    cleanChildren,
 	}, nil
+}
+
+func stripControlChars(s string) string {
+	var sb strings.Builder
+	sb.Grow(len(s))
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			continue
+		}
+		sb.WriteRune(r)
+	}
+	return sb.String()
+}
+
+func sanitiseNodeNote(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	cleaned := strings.ReplaceAll(raw, "\x00", "")
+	cleaned = strings.ReplaceAll(cleaned, "\r\n", "\n")
+	if strings.TrimSpace(cleaned) == "" {
+		return ""
+	}
+	if len(cleaned) > maxNodeNoteBytes {
+		cleaned = truncateUTF8Bytes(cleaned, maxNodeNoteBytes)
+	}
+	return cleaned
+}
+
+func sanitiseNodeLinksList(raw []model.NodeLink) []model.NodeLink {
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make([]model.NodeLink, 0, min(len(raw), maxNodeLinks))
+	seen := make(map[string]struct{}, len(raw))
+	for _, item := range raw {
+		if len(out) >= maxNodeLinks {
+			break
+		}
+		validURL, err := ValidateExternalURL(item.URL)
+		if err != nil {
+			continue
+		}
+		id := strings.TrimSpace(stripControlChars(item.ID))
+		if id == "" {
+			id = "lnk_" + shortID()
+		}
+		for _, dup := seen[id]; dup; _, dup = seen[id] {
+			id = "lnk_" + shortID()
+		}
+		seen[id] = struct{}{}
+
+		title := strings.TrimSpace(stripControlChars(item.Title))
+		if len(title) > maxLinkTitleBytes {
+			title = truncateUTF8Bytes(title, maxLinkTitleBytes)
+		}
+		out = append(out, model.NodeLink{
+			ID:    id,
+			URL:   validURL,
+			Title: title,
+		})
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func sanitiseNodeAttachmentsList(raw []model.NodeAttachment) []model.NodeAttachment {
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make([]model.NodeAttachment, 0, min(len(raw), maxNodeAttachments))
+	seen := make(map[string]struct{}, len(raw))
+	for _, item := range raw {
+		if len(out) >= maxNodeAttachments {
+			break
+		}
+		normPath, err := NormaliseAttachmentPath(item.Path)
+		if err != nil {
+			continue
+		}
+		id := strings.TrimSpace(stripControlChars(item.ID))
+		if id == "" {
+			id = "att_" + shortID()
+		}
+		for _, dup := seen[id]; dup; _, dup = seen[id] {
+			id = "att_" + shortID()
+		}
+		seen[id] = struct{}{}
+
+		name := strings.TrimSpace(stripControlChars(item.Name))
+		if name == "" {
+			name = path.Base(normPath)
+		}
+		if len(name) > maxSegmentBytes {
+			name = truncateUTF8Bytes(name, maxSegmentBytes)
+		}
+
+		mimeType := strings.TrimSpace(stripControlChars(item.MimeType))
+		if len(mimeType) > 128 {
+			mimeType = truncateUTF8Bytes(mimeType, 128)
+		}
+
+		size := item.Size
+		if size < 0 {
+			size = 0
+		}
+
+		addedAt := strings.TrimSpace(stripControlChars(item.AddedAt))
+		if len(addedAt) > 64 {
+			addedAt = truncateUTF8Bytes(addedAt, 64)
+		}
+
+		out = append(out, model.NodeAttachment{
+			ID:       id,
+			Name:     name,
+			Path:     normPath,
+			MimeType: mimeType,
+			Size:     size,
+			AddedAt:  addedAt,
+		})
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func nextUniqueNodeID(seenIDs map[string]struct{}) string {

@@ -1,6 +1,16 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, ChevronUp, Focus, Link2, Search, X } from 'lucide-react';
-import type { MindMap, MindNode } from '../types/mindmap';
+import {
+  ChevronDown,
+  ChevronUp,
+  FileText,
+  Focus,
+  Globe,
+  Link2,
+  Paperclip,
+  Search,
+  X,
+} from 'lucide-react';
+import type { MindMap, MindNode, NodeDetailSection } from '../types/mindmap';
 import type { LayoutResult, PositionedNode } from '../state/layoutEngine';
 import { getContrastTextColor, getFontCssStack } from '../state/themes';
 import { getPathToNode, isDescendant } from '../state/treeOps';
@@ -40,6 +50,7 @@ interface CanvasProps {
   onNodeContextMenu: (e: React.MouseEvent, node: PositionedNode) => void;
   onCanvasContextMenu: (e: React.MouseEvent) => void;
   onJumpToLinkedPeer: (instanceId: string) => void;
+  onOpenNodeDetails: (instanceId: string, section?: NodeDetailSection) => void;
   viewportRef: React.RefObject<HTMLDivElement | null>;
 }
 
@@ -108,6 +119,7 @@ export const Canvas: React.FC<CanvasProps> = ({
   onNodeContextMenu,
   onCanvasContextMenu,
   onJumpToLinkedPeer,
+  onOpenNodeDetails,
   viewportRef,
 }) => {
   const [isPanning, setIsPanning] = useState(false);
@@ -559,14 +571,14 @@ export const Canvas: React.FC<CanvasProps> = ({
               }}
               onContextMenu={(e) => {
                 if (isEditing) return;
-                if ((e.target as HTMLElement).closest('.collapse-badge, .link-badge')) return;
+                if ((e.target as HTMLElement).closest('.collapse-badge, .link-badge, .node-detail-icons')) return;
                 e.preventDefault();
                 e.stopPropagation();
                 onNodeContextMenu(e, n);
               }}
               onMouseDown={(e) => {
                 if (e.button !== 0) return;
-                if ((e.target as HTMLElement).closest('.collapse-badge, .link-badge')) return;
+                if ((e.target as HTMLElement).closest('.collapse-badge, .link-badge, .node-detail-icons')) return;
                 if (isEditing) return;
 
                 e.stopPropagation();
@@ -596,7 +608,7 @@ export const Canvas: React.FC<CanvasProps> = ({
               }}
               onDoubleClick={(e) => {
                 if (isEditing) return;
-                if ((e.target as HTMLElement).closest('.collapse-badge, .link-badge')) return;
+                if ((e.target as HTMLElement).closest('.collapse-badge, .link-badge, .node-detail-icons')) return;
                 e.stopPropagation();
                 onStartEdit(n.id);
               }}
@@ -673,11 +685,87 @@ export const Canvas: React.FC<CanvasProps> = ({
                   }}
                 />
               ) : (
-                <div className="node-text-content">
-                  {n.node.text.trim().length > 0 ? (
-                    n.node.text
-                  ) : (
-                    <span style={{ opacity: 0.55 }}>New idea</span>
+                <div className={`node-content-row ${n.details.hasAny ? 'has-details' : ''}`}>
+                  <div className="node-text-content">
+                    {n.node.text.trim().length > 0 ? (
+                      n.node.text
+                    ) : (
+                      <span style={{ opacity: 0.55 }}>New idea</span>
+                    )}
+                  </div>
+
+                  {n.details.hasAny && (
+                    <div
+                      className={`node-detail-icons ${isFilled ? 'on-filled' : 'on-card'}`}
+                      onMouseDown={(e) => e.stopPropagation()}
+                      onDoubleClick={(e) => e.stopPropagation()}
+                    >
+                      {n.details.hasNote && (
+                        <button
+                          type="button"
+                          className="node-detail-icon-btn"
+                          data-detail-kind="note"
+                          aria-label="Open Markdown note"
+                          title={
+                            n.details.noteSnippet
+                              ? `Note: ${n.details.noteSnippet}`
+                              : 'View Markdown note'
+                          }
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onOpenNodeDetails(n.id, 'note');
+                          }}
+                        >
+                          <FileText size={12} />
+                        </button>
+                      )}
+
+                      {n.details.linkCount > 0 && (
+                        <button
+                          type="button"
+                          className="node-detail-icon-btn"
+                          data-detail-kind="links"
+                          aria-label="Open attached links"
+                          title={
+                            n.details.linkCount === 1 && n.node.links?.[0]
+                              ? `Link: ${n.node.links[0].title || n.node.links[0].url}`
+                              : `${n.details.linkCount} links attached`
+                          }
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onOpenNodeDetails(n.id, 'links');
+                          }}
+                        >
+                          <Globe size={12} />
+                          {n.details.linkCount > 1 && (
+                            <span className="node-detail-count">{n.details.linkCount}</span>
+                          )}
+                        </button>
+                      )}
+
+                      {n.details.attachmentCount > 0 && (
+                        <button
+                          type="button"
+                          className="node-detail-icon-btn"
+                          data-detail-kind="attachments"
+                          aria-label="Open file attachments"
+                          title={
+                            n.details.attachmentCount === 1 && n.node.attachments?.[0]
+                              ? `Attachment: ${n.node.attachments[0].name}`
+                              : `${n.details.attachmentCount} files attached`
+                          }
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onOpenNodeDetails(n.id, 'attachments');
+                          }}
+                        >
+                          <Paperclip size={12} />
+                          {n.details.attachmentCount > 1 && (
+                            <span className="node-detail-count">{n.details.attachmentCount}</span>
+                          )}
+                        </button>
+                      )}
+                    </div>
                   )}
                 </div>
               )}

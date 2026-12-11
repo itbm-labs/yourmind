@@ -3,6 +3,7 @@ import {
   ArrowUpCircle,
   Download,
   FilePlus,
+  FileText,
   Focus,
   FoldVertical,
   FolderOpen,
@@ -46,6 +47,7 @@ interface CommandPaletteProps {
   onCollapseAll: () => void;
   onToggleOutline: () => void;
   onToggleSidebar: () => void;
+  onToggleDetails: () => void;
   onToggleInspector: () => void;
   onOpenExport: () => void;
   onOpenVaultModal: () => void;
@@ -81,6 +83,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onCollapseAll,
   onToggleOutline,
   onToggleSidebar,
+  onToggleDetails,
   onToggleInspector,
   onOpenExport,
   onOpenVaultModal,
@@ -132,6 +135,14 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
 
     if (hasOpenMap) {
       actions.push(
+        {
+          id: 'cmd:details',
+          group: 'View & navigation',
+          label: 'Toggle node details (notes, links, attachments)',
+          shortcut: 'Ctrl+Enter',
+          icon: <FileText size={14} />,
+          run: onToggleDetails,
+        },
         {
           id: 'cmd:fit',
           group: 'View & navigation',
@@ -260,6 +271,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     onOpenMap,
     onNewMap,
     onOpenVaultModal,
+    onToggleDetails,
     onFitToScreen,
     onToggleFocus,
     onExpandAll,

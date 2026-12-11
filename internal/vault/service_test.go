@@ -1,6 +1,7 @@
 package vault
 
 import (
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"os"
@@ -1264,4 +1265,292 @@ func TestLinkedNodeValidationAndCycleRejection(t *testing.T) {
 		t.Fatalf("mutual indirect cycle must be broken: aToB=%q bToA=%q", aToB.LinkTo, bToA.LinkTo)
 	}
 }
+
+func TestValidateExternalURL(t *testing.T) {
+	valid := []string{
+		"https://example.com",
+		"https://docs.example.com/guide?tab=1#sec",
+		"http://localhost:8080/status",
+		"mailto:team@example.com",
+	}
+	for _, raw := range valid {
+		if got, err := ValidateExternalURL(raw); err != nil || got == "" {
+			t.Errorf("ValidateExternalURL(%q) unexpectedly failed: got=%q err=%v", raw, got, err)
+		}
+	}
+
+	invalid := []string{
+		"",
+		"   ",
+		"javascript:alert(1)",
+		"data:text/html,<script>alert(1)</script>",
+		"file:///etc/passwd",
+		"https://",
+		"mailto:",
+		"https://example.com/has space",
+		"https://example.com/\x00bad",
+		"ftp://files.example.com/a.zip",
+	}
+	for _, raw := range invalid {
+		if got, err := ValidateExternalURL(raw); err == nil {
+			t.Errorf("ValidateExternalURL(%q) should have failed, got %q", raw, got)
+		}
+	}
+}
+
+func TestNodeDetailsSanitisationPersistenceAndLinkedAliases(t *testing.T) {
+	svc := newTestService(t)
+	vaultDir := filepath.Join(t.TempDir(), "DetailsVault")
+	v, err := svc.AddVault(vaultDir, "DetailsVault", true, false)
+	if err != nil {
+		t.Fatalf("AddVault: %v", err)
+	}
+
+	created, err := svc.CreateMap(v.ID, "", "RichNodes", nil)
+	if err != nil {
+		t.Fatalf("CreateMap: %v", err)
+	}
+
+	doc := created.Map
+	doc.Root = &model.Node{
+		ID:   "root",
+		Text: "Product Spec",
+		Children: []*model.Node{
+			{
+				ID:   "n_src",
+				Text: "Architecture",
+				Note: "## Overview\r\n- [ ] Check\x00 security\r\n- **Bold**",
+				Links: []model.NodeLink{
+					{ID: "lnk_1", Title: "Design Doc", URL: "https://example.com/spec"},
+					{ID: "lnk_1", Title: "Duplicate ID repaired", URL: "mailto:arch@example.com"},
+					{ID: "lnk_bad_js", Title: "XSS", URL: "javascript:alert(1)"},
+					{ID: "lnk_bad_file", Title: "Local", URL: "file:///etc/passwd"},
+				},
+				Attachments: []model.NodeAttachment{
+					{
+						ID:       "att_1",
+						Name:     "diagram.png",
+						Path:     ".yourmind/attachments/diagram-123.png",
+						MimeType: "image/png",
+						Size:     1024,
+					},
+					{
+						ID:   "att_1",
+						Name: "dup-id.pdf",
+						Path: ".yourmind/attachments/spec-456.pdf",
+					},
+					{
+						ID:   "att_escape",
+						Name: "escape.txt",
+						Path: ".yourmind/attachments/../../secret.txt",
+					},
+					{
+						ID:   "att_outside",
+						Name: "outside.txt",
+						Path: "notes/file.txt",
+					},
+					{
+						ID:   "att_tmp",
+						Name: "temp.tmp",
+						Path: ".yourmind/attachments/write.tmp",
+					},
+				},
+			},
+			{
+				ID:     "n_alias",
+				Text:   "Stale Alias",
+				LinkTo: "n_src",
+				// Linked aliases mirror canonical nodes; stored alias details must be stripped.
+				Note: "Should be stripped on alias",
+				Links: []model.NodeLink{
+					{ID: "lnk_alias", URL: "https://example.com/stale"},
+				},
+				Attachments: []model.NodeAttachment{
+					{ID: "att_alias", Name: "stale.png", Path: ".yourmind/attachments/stale.png"},
+				},
+			},
+		},
+	}
+
+	saved, err := svc.SaveMap(v.ID, created.Path, doc)
+	if err != nil {
+		t.Fatalf("SaveMap: %v", err)
+	}
+
+	reloaded, err := svc.ReadMap(v.ID, created.Path)
+	if err != nil {
+		t.Fatalf("ReadMap: %v", err)
+	}
+
+	if len(reloaded.Map.Root.Children) != 2 {
+		t.Fatalf("expected 2 children, got %d", len(reloaded.Map.Root.Children))
+	}
+
+	src := reloaded.Map.Root.Children[0]
+	wantNote := "## Overview\n- [ ] Check security\n- **Bold**"
+	if src.Note != wantNote {
+		t.Fatalf("src.Note = %q, want %q", src.Note, wantNote)
+	}
+	if len(src.Links) != 2 {
+		t.Fatalf("expected 2 valid links after sanitisation, got %d (%+v)", len(src.Links), src.Links)
+	}
+	if src.Links[0].ID == src.Links[1].ID || src.Links[1].ID == "" {
+		t.Fatalf("expected duplicate link ID to be repaired uniquely: %+v", src.Links)
+	}
+	if src.Links[0].URL != "https://example.com/spec" || src.Links[1].URL != "mailto:arch@example.com" {
+		t.Fatalf("unexpected sanitised links: %+v", src.Links)
+	}
+	if len(src.Attachments) != 2 {
+		t.Fatalf("expected 2 valid attachments after sanitisation, got %d (%+v)", len(src.Attachments), src.Attachments)
+	}
+	if src.Attachments[0].ID == src.Attachments[1].ID || src.Attachments[1].ID == "" {
+		t.Fatalf("expected duplicate attachment ID to be repaired uniquely: %+v", src.Attachments)
+	}
+
+	alias := reloaded.Map.Root.Children[1]
+	if alias.LinkTo != "n_src" || alias.Text != "Architecture" {
+		t.Fatalf("unexpected alias link state: %+v", alias)
+	}
+	if alias.Note != "" || len(alias.Links) != 0 || len(alias.Attachments) != 0 {
+		t.Fatalf("expected linked alias stored details to be stripped, got note=%q links=%v atts=%v", alias.Note, alias.Links, alias.Attachments)
+	}
+
+	// Ensure SaveMap return value matches persisted sanitised output.
+	if saved.Root.Children[0].Note != wantNote || len(saved.Root.Children[1].Links) != 0 {
+		t.Fatalf("SaveMap return value did not reflect sanitised details")
+	}
+}
+
+func TestVaultAttachmentsLifecyclePreviewAndContainment(t *testing.T) {
+	svc := newTestService(t)
+	base := t.TempDir()
+	vaultDir := filepath.Join(base, "AttachVault")
+	v, err := svc.AddVault(vaultDir, "AttachVault", true, false)
+	if err != nil {
+		t.Fatalf("AddVault: %v", err)
+	}
+
+	// Valid 1x1 transparent PNG.
+	tinyPNG := []byte{
+		0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+		0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+		0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+		0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+		0x89, 0x00, 0x00, 0x00, 0x0a, 0x49, 0x44, 0x41,
+		0x54, 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00,
+		0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00,
+		0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae,
+		0x42, 0x60, 0x82,
+	}
+
+	// 1. AddAttachmentFromPath copies an external source file into .yourmind/attachments.
+	srcPNG := filepath.Join(base, "wireframe sketch.png")
+	if err := os.WriteFile(srcPNG, tinyPNG, 0o600); err != nil {
+		t.Fatalf("write srcPNG: %v", err)
+	}
+	imgAtt, err := svc.AddAttachmentFromPath(v.ID, srcPNG)
+	if err != nil {
+		t.Fatalf("AddAttachmentFromPath: %v", err)
+	}
+	if !strings.HasPrefix(imgAtt.Path, model.AttachmentsDirRel+"/") || !strings.HasSuffix(imgAtt.Path, ".png") {
+		t.Fatalf("unexpected attachment path: %+v", imgAtt)
+	}
+	if imgAtt.MimeType != "image/png" || imgAtt.Size != int64(len(tinyPNG)) {
+		t.Fatalf("unexpected attachment metadata: %+v", imgAtt)
+	}
+
+	// 2. AddAttachmentBytes stores a PDF document and enforces base64 validity.
+	pdfBytes := []byte("%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n")
+	pdfAtt, err := svc.AddAttachmentBytes(v.ID, "architecture-brief.pdf", base64.StdEncoding.EncodeToString(pdfBytes))
+	if err != nil {
+		t.Fatalf("AddAttachmentBytes(pdf): %v", err)
+	}
+	if pdfAtt.MimeType != "application/pdf" || pdfAtt.Size != int64(len(pdfBytes)) {
+		t.Fatalf("unexpected pdf attachment metadata: %+v", pdfAtt)
+	}
+	if _, err := svc.AddAttachmentBytes(v.ID, "bad.txt", "%%%not-base64%%%"); err == nil {
+		t.Fatalf("expected invalid base64 to be rejected")
+	}
+
+	// 3. Vault Explorer ListTree must keep .yourmind/attachments completely hidden.
+	tree, err := svc.ListTree(v.ID)
+	if err != nil {
+		t.Fatalf("ListTree: %v", err)
+	}
+	for _, entry := range tree {
+		if strings.HasPrefix(entry.FileName, ".") || strings.Contains(entry.Path, ".yourmind") {
+			t.Fatalf("ListTree exposed hidden attachment directory/file: %+v", entry)
+		}
+	}
+
+	// 4. ReadAttachmentPreview returns inline DataURL for PNG, metadata-only for PDF, Exists:false for missing.
+	imgPrev, err := svc.ReadAttachmentPreview(v.ID, imgAtt.Path)
+	if err != nil {
+		t.Fatalf("ReadAttachmentPreview(png): %v", err)
+	}
+	if !imgPrev.Exists || imgPrev.MimeType != "image/png" || !strings.HasPrefix(imgPrev.DataURL, "data:image/png;base64,") {
+		t.Fatalf("unexpected PNG preview: %+v", imgPrev)
+	}
+
+	pdfPrev, err := svc.ReadAttachmentPreview(v.ID, pdfAtt.Path)
+	if err != nil {
+		t.Fatalf("ReadAttachmentPreview(pdf): %v", err)
+	}
+	if !pdfPrev.Exists || pdfPrev.MimeType != "application/pdf" || pdfPrev.DataURL != "" {
+		t.Fatalf("expected metadata-only preview for PDF, got %+v", pdfPrev)
+	}
+
+	missingPrev, err := svc.ReadAttachmentPreview(v.ID, ".yourmind/attachments/nonexistent.png")
+	if err != nil {
+		t.Fatalf("ReadAttachmentPreview(missing): %v", err)
+	}
+	if missingPrev.Exists {
+		t.Fatalf("expected Exists=false for missing attachment, got %+v", missingPrev)
+	}
+
+	// 5. ResolveAttachmentPath resolves legitimate attachments inside vault and blocks traversal & symlinks.
+	resolvedImg, err := svc.ResolveAttachmentPath(v.ID, imgAtt.Path)
+	if err != nil {
+		t.Fatalf("ResolveAttachmentPath(png): %v", err)
+	}
+	if !strings.HasSuffix(filepath.ToSlash(resolvedImg), imgAtt.Path) {
+		t.Fatalf("unexpected resolved attachment path: %q", resolvedImg)
+	}
+
+	badRelPaths := []string{
+		"",
+		"../outside.png",
+		".yourmind/attachments/../secret.txt",
+		".yourmind/attachments/.hidden",
+		".yourmind/attachments/sub/file.png",
+		".yourmind/attachments/partial.tmp",
+		"Getting Started/Welcome.ymind.json",
+	}
+	for _, bad := range badRelPaths {
+		if _, err := svc.ReadAttachmentPreview(v.ID, bad); err == nil {
+			t.Errorf("ReadAttachmentPreview(%q) should have been rejected", bad)
+		}
+		if _, err := svc.ResolveAttachmentPath(v.ID, bad); err == nil {
+			t.Errorf("ResolveAttachmentPath(%q) should have been rejected", bad)
+		}
+	}
+
+	if runtime.GOOS != "windows" {
+		outsideSecret := filepath.Join(base, "secret.txt")
+		if err := os.WriteFile(outsideSecret, []byte("top-secret"), 0o600); err != nil {
+			t.Fatalf("write outsideSecret: %v", err)
+		}
+		symlinkInAtt := filepath.Join(vaultDir, ".yourmind", "attachments", "escape.txt")
+		if err := os.Symlink(outsideSecret, symlinkInAtt); err != nil {
+			t.Fatalf("symlink escape.txt: %v", err)
+		}
+		if _, err := svc.ResolveAttachmentPath(v.ID, ".yourmind/attachments/escape.txt"); err == nil {
+			t.Fatalf("ResolveAttachmentPath must reject symlink escaping vault")
+		}
+		if _, err := svc.ReadAttachmentPreview(v.ID, ".yourmind/attachments/escape.txt"); err == nil {
+			t.Fatalf("ReadAttachmentPreview must reject symlink escaping vault")
+		}
+	}
+}
+
 

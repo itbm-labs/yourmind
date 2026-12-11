@@ -25,6 +25,14 @@ export function AddVault(rawPath: string, name: string, createIfMissing: boolean
 }
 
 /**
+ * AttachFileBytes stores a base64-encoded file payload (e.g. drag-and-drop or clipboard image)
+ * inside the vault's .yourmind/attachments directory.
+ */
+export function AttachFileBytes(vaultID: string, fileName: string, dataBase64: string): $CancellablePromise<model$0.NodeAttachment> {
+    return $Call.ByID(4050043913, vaultID, fileName, dataBase64);
+}
+
+/**
  * CheckForUpdates checks GitHub Releases for a newer version of YourMind.
  */
 export function CheckForUpdates(manual: boolean): $CancellablePromise<model$0.UpdateStatus> {
@@ -95,6 +103,21 @@ export function MoveEntry(vaultID: string, sourceRel: string, targetFolderRel: s
 }
 
 /**
+ * OpenAttachment opens a vault attachment in the user's default OS application after validating
+ * vault containment and blocking direct execution of script/executable launcher extensions.
+ */
+export function OpenAttachment(vaultID: string, relPath: string): $CancellablePromise<void> {
+    return $Call.ByID(2242222340, vaultID, relPath);
+}
+
+/**
+ * OpenExternalURL validates and opens an attached http, https, or mailto link in the user's default app.
+ */
+export function OpenExternalURL(rawURL: string): $CancellablePromise<void> {
+    return $Call.ByID(3362740399, rawURL);
+}
+
+/**
  * OpenReleaseURL opens a verified YourMind GitHub release page in the user's browser.
  */
 export function OpenReleaseURL(rawURL: string): $CancellablePromise<void> {
@@ -102,10 +125,26 @@ export function OpenReleaseURL(rawURL: string): $CancellablePromise<void> {
 }
 
 /**
+ * PickAndAttachFiles opens the native OS file picker and copies the selected files into the
+ * vault's .yourmind/attachments directory, returning metadata ready to store on a node.
+ */
+export function PickAndAttachFiles(vaultID: string): $CancellablePromise<model$0.NodeAttachment[] | null> {
+    return $Call.ByID(3003683735, vaultID);
+}
+
+/**
  * PickVaultFolder opens the native OS folder chooser dialog so the user can pick a vault directory.
  */
 export function PickVaultFolder(title: string): $CancellablePromise<string> {
     return $Call.ByID(352601808, title);
+}
+
+/**
+ * ReadAttachmentPreview checks whether a vault attachment exists and returns its metadata
+ * plus an inline data URL for previewable images.
+ */
+export function ReadAttachmentPreview(vaultID: string, relPath: string): $CancellablePromise<model$0.AttachmentPreview> {
+    return $Call.ByID(616889508, vaultID, relPath);
 }
 
 /**
@@ -141,6 +180,13 @@ export function RenameVault(vaultID: string, newName: string): $CancellablePromi
  */
 export function RestartToApplyUpdate(): $CancellablePromise<void> {
     return $Call.ByID(3321647634);
+}
+
+/**
+ * RevealAttachment highlights a vault attachment inside the OS file manager (Finder / Explorer / Files).
+ */
+export function RevealAttachment(vaultID: string, relPath: string): $CancellablePromise<void> {
+    return $Call.ByID(615310997, vaultID, relPath);
 }
 
 /**
