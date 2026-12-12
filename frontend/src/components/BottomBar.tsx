@@ -3,6 +3,7 @@ import { CornerDownRight, Maximize2, Minus, Plus } from 'lucide-react';
 
 interface BottomBarProps {
   zoom: number;
+  readOnly?: boolean;
   canAddSibling: boolean;
   sidebarOpen: boolean;
   inspectorOpen: boolean;
@@ -17,6 +18,7 @@ interface BottomBarProps {
 
 export const BottomBar: React.FC<BottomBarProps> = ({
   zoom,
+  readOnly = false,
   canAddSibling,
   sidebarOpen,
   inspectorOpen,
@@ -39,28 +41,32 @@ export const BottomBar: React.FC<BottomBarProps> = ({
       aria-label="Canvas quick controls"
       style={{ left: `calc(50% + ${shiftX}px)` }}
     >
-      <button
-        id="btn-add-child"
-        className="icon-btn"
-        title="Add child node (Tab)"
-        onClick={onAddChild}
-      >
-        <CornerDownRight size={15} />
-        <span>Child</span>
-      </button>
+      {!readOnly && (
+        <>
+          <button
+            id="btn-add-child"
+            className="icon-btn"
+            title="Add child node (Tab)"
+            onClick={onAddChild}
+          >
+            <CornerDownRight size={15} />
+            <span>Child</span>
+          </button>
 
-      <button
-        id="btn-add-sibling"
-        className="icon-btn"
-        title="Add sibling node (Return)"
-        disabled={!canAddSibling}
-        onClick={onAddSibling}
-      >
-        <Plus size={15} />
-        <span>Sibling</span>
-      </button>
+          <button
+            id="btn-add-sibling"
+            className="icon-btn"
+            title="Add sibling node (Return)"
+            disabled={!canAddSibling}
+            onClick={onAddSibling}
+          >
+            <Plus size={15} />
+            <span>Sibling</span>
+          </button>
 
-      <div className="topbar-divider" />
+          <div className="topbar-divider" />
+        </>
+      )}
 
       <button className="icon-btn" title="Zoom out (Ctrl+-)" onClick={onZoomOut}>
         <Minus size={14} />

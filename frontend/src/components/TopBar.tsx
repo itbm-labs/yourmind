@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowUpCircle,
+  Blocks,
   Check,
   ChevronDown,
   Command,
@@ -77,6 +78,8 @@ export const LayoutIconSvg: React.FC<{ layout: LayoutType; size?: number }> = ({
 };
 
 interface TopBarProps {
+  mode?: 'desktop' | 'obsidian';
+  readOnly?: boolean;
   vaultName: string | null;
   mapTitle: string | null;
   mapPath: string | null;
@@ -92,25 +95,30 @@ interface TopBarProps {
   selectedHasDetails: boolean;
   hasOpenMap: boolean;
   updateStatus: UpdateStatus | null;
-  onToggleSidebar: () => void;
+  obsidianNeedsAttention?: boolean;
+  obsidianTitle?: string;
+  onToggleSidebar?: () => void;
   onToggleOutline: () => void;
-  onRenameMapTitle: (newTitle: string) => Promise<boolean> | void;
+  onRenameMapTitle?: (newTitle: string) => Promise<boolean> | void;
   onRetrySave?: () => void;
   onUndo: () => void;
   onRedo: () => void;
   onChangeLayout: (layout: LayoutType) => void;
   onOpenFind: () => void;
-  onOpenCommandPalette: () => void;
-  onCycleColorMode: () => void;
+  onOpenCommandPalette?: () => void;
+  onCycleColorMode?: () => void;
   onOpenExport: () => void;
   onOpenShortcuts: () => void;
-  onOpenUpdates: () => void;
-  onOpenVaultModal: () => void;
+  onOpenUpdates?: () => void;
+  onOpenObsidian?: () => void;
+  onOpenVaultModal?: () => void;
   onToggleDetails: () => void;
   onToggleInspector: () => void;
 }
 
 export const TopBar: React.FC<TopBarProps> = ({
+  mode = 'desktop',
+  readOnly = false,
   vaultName,
   mapTitle,
   mapPath,
@@ -126,6 +134,8 @@ export const TopBar: React.FC<TopBarProps> = ({
   selectedHasDetails,
   hasOpenMap,
   updateStatus,
+  obsidianNeedsAttention = false,
+  obsidianTitle,
   onToggleSidebar,
   onToggleOutline,
   onRenameMapTitle,
@@ -139,10 +149,12 @@ export const TopBar: React.FC<TopBarProps> = ({
   onOpenExport,
   onOpenShortcuts,
   onOpenUpdates,
+  onOpenObsidian,
   onOpenVaultModal,
   onToggleDetails,
   onToggleInspector,
 }) => {
+  const isObsidian = mode === 'obsidian';
   const [editingForPath, setEditingForPath] = useState<string | null>(null);
   const [titleDraft, setTitleDraft] = useState('');
   const [layoutMenuOpen, setLayoutMenuOpen] = useState(false);
@@ -179,6 +191,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   const activeLayoutMeta = LAYOUT_OPTIONS.find((l) => l.id === layout) ?? LAYOUT_OPTIONS[0];
 
   const beginEditTitle = () => {
+    if (!onRenameMapTitle || readOnly) return;
     titleCommittedRef.current = false;
     setTitleDraft(mapTitle ?? '');
     setEditingForPath(mapPath);
@@ -189,7 +202,7 @@ export const TopBar: React.FC<TopBarProps> = ({
     titleCommittedRef.current = true;
     setEditingForPath(null);
     const trimmed = titleDraft.trim();
-    if (trimmed && trimmed !== mapTitle) {
+    if (trimmed && trimmed !== mapTitle && onRenameMapTitle) {
       try {
         const ok = await onRenameMapTitle(trimmed);
         if (ok === false) {
@@ -214,18 +227,34 @@ export const TopBar: React.FC<TopBarProps> = ({
 
   return (
     <header className="topbar floating-chrome">
-      {/* Left: Sidebar toggle + Vault/Folder breadcrumb + Editable map title */}
+      {/* Left: Sidebar / Outline toggle + Vault/Folder breadcrumb + Editable map title */}
       <div className="topbar-left">
-        <button
-          id="btn-toggle-sidebar"
-          className={`icon-btn ${sidebarOpen ? 'active' : ''}`}
-          title="Toggle vault sidebar (Ctrl+B)"
-          onClick={onToggleSidebar}
-        >
-          <PanelLeft size={16} />
-        </button>
+        {!isObsidian && onToggleSidebar && (
+          <button
+            id="btn-toggle-sidebar"
+            className={`icon-btn ${sidebarOpen ? 'active' : ''}`}
+            title="Toggle vault sidebar (Ctrl+B)"
+            onClick={onToggleSidebar}
+          >
+            <PanelLeft size={16} />
+          </button>
+        )}
 
-        {!vaultName ? (
+        {isObsidian ? (
+          <div className="map-breadcrumb">
+            {folderLabel && (
+              <>
+                <span className="folder-crumb" title={folderLabel}>
+                  {folderLabel}
+                </span>
+                <span className="crumb-sep">/</span>
+              </>
+            )}
+            <span className="map-title-btn" style={{ cursor: 'default' }}>
+              {mapTitle || 'Mind map'}
+            </span>
+          </div>
+        ) : !vaultName ? (
           <button className="icon-btn" onClick={onOpenVaultModal}>
             <FolderOpen size={15} />
             <span>Open Vault</span>
@@ -267,7 +296,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                 <button
                   id="btn-map-title"
                   className="map-title-btn"
-                  title="Click to rename map file"
+                  title={readOnly ? 'Read-only preview' : 'Click to rename map file'}
                   onClick={beginEditTitle}
                 >
                   {mapTitle}
@@ -284,7 +313,7 @@ export const TopBar: React.FC<TopBarProps> = ({
 
       {/* Centre: Save Status */}
       <div className="topbar-center">
-        {hasOpenMap && (
+        {hasOpenMap && !readOnly && (
           saveStatus === 'error' && onRetrySave ? (
             <button
               type="button"
@@ -314,13 +343,13 @@ export const TopBar: React.FC<TopBarProps> = ({
         )}
       </div>
 
-      {/* Right: Undo/Redo, Outline, Layout switcher, Find, Command Palette, Theme, Export, Inspector */}
+      {/* Right: Undo/Redo, Outline, Layout switcher, Find, Desktop controls, Export, Details, Inspector */}
       <div className="topbar-right">
         <button
           id="btn-undo"
           className="icon-btn"
           title="Undo (Ctrl+Z)"
-          disabled={!hasOpenMap || !canUndo}
+          disabled={!hasOpenMap || readOnly || !canUndo}
           onClick={onUndo}
         >
           <Undo2 size={15} />
@@ -330,7 +359,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           id="btn-redo"
           className="icon-btn"
           title="Redo (Ctrl+Shift+Z)"
-          disabled={!hasOpenMap || !canRedo}
+          disabled={!hasOpenMap || readOnly || !canRedo}
           onClick={onRedo}
         >
           <Redo2 size={15} />
@@ -354,7 +383,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             id="btn-layout-menu"
             className={`icon-btn ${layoutMenuOpen ? 'active' : ''}`}
             title="Switch layout"
-            disabled={!hasOpenMap}
+            disabled={!hasOpenMap || readOnly}
             onClick={() => setLayoutMenuOpen((v) => !v)}
           >
             <LayoutIconSvg layout={layout} size={16} />
@@ -394,52 +423,71 @@ export const TopBar: React.FC<TopBarProps> = ({
           <Search size={15} />
         </button>
 
-        <button
-          id="btn-command-palette"
-          className="icon-btn"
-          title="Command palette (Ctrl+K)"
-          onClick={onOpenCommandPalette}
-        >
-          <Command size={15} />
-        </button>
+        {!isObsidian && onOpenCommandPalette && (
+          <button
+            id="btn-command-palette"
+            className="icon-btn"
+            title="Command palette (Ctrl+K)"
+            onClick={onOpenCommandPalette}
+          >
+            <Command size={15} />
+          </button>
+        )}
 
-        <button
-          id="btn-theme-mode"
-          className="icon-btn"
-          title={`Appearance: ${colorMode} (click to cycle)`}
-          onClick={onCycleColorMode}
-        >
-          {themeIcon}
-        </button>
+        {!isObsidian && onCycleColorMode && (
+          <button
+            id="btn-theme-mode"
+            className="icon-btn"
+            title={`Appearance: ${colorMode} (click to cycle)`}
+            onClick={onCycleColorMode}
+          >
+            {themeIcon}
+          </button>
+        )}
 
-        <button
-          id="btn-updates"
-          className={`icon-btn update-btn ${
-            updateStatus?.state === 'available' || updateStatus?.state === 'ready'
-              ? 'has-update'
-              : ''
-          }`}
-          title={
-            updateStatus?.state === 'ready'
-              ? `Update v${updateStatus.latestVersion} ready — click to restart & apply`
-              : updateStatus?.state === 'available'
-                ? `Update available: v${updateStatus.latestVersion}`
-                : 'Check for updates'
-          }
-          onClick={onOpenUpdates}
-        >
-          {updateStatus?.state === 'checking' ||
-          updateStatus?.state === 'downloading' ||
-          updateStatus?.state === 'verifying' ||
-          updateStatus?.state === 'installing' ? (
-            <Loader2 size={15} style={{ animation: 'spin 1s linear infinite' }} />
-          ) : (
-            <ArrowUpCircle size={15} />
-          )}
-          {(updateStatus?.state === 'available' || updateStatus?.state === 'ready') && (
-            <span className="update-dot" />
-          )}
-        </button>
+        {!isObsidian && onOpenObsidian && (
+          <button
+            id="btn-obsidian"
+            className={`icon-btn ${obsidianNeedsAttention ? 'active' : ''}`}
+            style={{ position: 'relative' }}
+            title={obsidianTitle || 'Obsidian plugin integration'}
+            onClick={onOpenObsidian}
+          >
+            <Blocks size={15} />
+            {obsidianNeedsAttention && <span className="topbar-dot" />}
+          </button>
+        )}
+
+        {!isObsidian && onOpenUpdates && (
+          <button
+            id="btn-updates"
+            className={`icon-btn update-btn ${
+              updateStatus?.state === 'available' || updateStatus?.state === 'ready'
+                ? 'has-update'
+                : ''
+            }`}
+            title={
+              updateStatus?.state === 'ready'
+                ? `Update v${updateStatus.latestVersion} ready — click to restart & apply`
+                : updateStatus?.state === 'available'
+                  ? `Update available: v${updateStatus.latestVersion}`
+                  : 'Check for updates'
+            }
+            onClick={onOpenUpdates}
+          >
+            {updateStatus?.state === 'checking' ||
+            updateStatus?.state === 'downloading' ||
+            updateStatus?.state === 'verifying' ||
+            updateStatus?.state === 'installing' ? (
+              <Loader2 size={15} style={{ animation: 'spin 1s linear infinite' }} />
+            ) : (
+              <ArrowUpCircle size={15} />
+            )}
+            {(updateStatus?.state === 'available' || updateStatus?.state === 'ready') && (
+              <span className="update-dot" />
+            )}
+          </button>
+        )}
 
         <button
           id="btn-shortcuts"
@@ -476,7 +524,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           id="btn-toggle-inspector"
           className={`icon-btn ${inspectorOpen ? 'active' : ''}`}
           title="Toggle inspector panel (Ctrl+I)"
-          disabled={!hasOpenMap}
+          disabled={!hasOpenMap || readOnly}
           onClick={onToggleInspector}
         >
           <PanelRight size={16} />

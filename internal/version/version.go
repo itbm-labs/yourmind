@@ -43,6 +43,157 @@ func IsDev(v string) bool {
 	return trimmed == "" || trimmed == "0.0.0" || strings.HasSuffix(trimmed, "-dev")
 }
 
+type semver struct {
+	major int
+	minor int
+	patch int
+	pre   []string
+}
+
+func parseSemver(raw string) (semver, bool) {
+	s := strings.TrimPrefix(strings.TrimSpace(raw), "v")
+	if s == "" {
+		return semver{}, false
+	}
+	if plus := strings.IndexByte(s, '+'); plus >= 0 {
+		s = s[:plus]
+	}
+	var prePart string
+	if dash := strings.IndexByte(s, '-'); dash >= 0 {
+		prePart = s[dash+1:]
+		s = s[:dash]
+	}
+	parts := strings.Split(s, ".")
+	if len(parts) < 1 || len(parts) > 3 {
+		return semver{}, false
+	}
+	nums := [3]int{}
+	for i, p := range parts {
+		if p == "" {
+			return semver{}, false
+		}
+		n := 0
+		for _, ch := range p {
+			if ch < '0' || ch > '9' {
+				return semver{}, false
+			}
+			n = n*10 + int(ch-'0')
+			if n > 1_000_000_000 {
+				return semver{}, false
+			}
+		}
+		nums[i] = n
+	}
+	var pre []string
+	if prePart != "" {
+		pre = strings.Split(prePart, ".")
+	}
+	return semver{
+		major: nums[0],
+		minor: nums[1],
+		patch: nums[2],
+		pre:   pre,
+	}, true
+}
+
+// IsValidSemver reports whether raw can be parsed as a semantic version string.
+func IsValidSemver(raw string) bool {
+	_, ok := parseSemver(raw)
+	return ok
+}
+
+// CompareSemver compares two semantic versions a and b (ignoring any leading "v"
+// and build metadata) and returns -1 if a < b, 0 if a == b, or 1 if a > b.
+// If either input is not valid semver, it falls back to normalised string comparison.
+func CompareSemver(a, b string) int {
+	pa, okA := parseSemver(a)
+	pb, okB := parseSemver(b)
+	if !okA || !okB {
+		na := strings.TrimPrefix(strings.TrimSpace(a), "v")
+		nb := strings.TrimPrefix(strings.TrimSpace(b), "v")
+		switch {
+		case na < nb:
+			return -1
+		case na > nb:
+			return 1
+		default:
+			return 0
+		}
+	}
+	if pa.major != pb.major {
+		if pa.major < pb.major {
+			return -1
+		}
+		return 1
+	}
+	if pa.minor != pb.minor {
+		if pa.minor < pb.minor {
+			return -1
+		}
+		return 1
+	}
+	if pa.patch != pb.patch {
+		if pa.patch < pb.patch {
+			return -1
+		}
+		return 1
+	}
+	// Release version > prerelease version.
+	if len(pa.pre) == 0 && len(pb.pre) == 0 {
+		return 0
+	}
+	if len(pa.pre) == 0 {
+		return 1
+	}
+	if len(pb.pre) == 0 {
+		return -1
+	}
+	for i := 0; i < len(pa.pre) && i < len(pb.pre); i++ {
+		ia, ib := pa.pre[i], pb.pre[i]
+		if ia == ib {
+			continue
+		}
+		na, isNumA := parseDigits(ia)
+		nb, isNumB := parseDigits(ib)
+		switch {
+		case isNumA && isNumB:
+			if na < nb {
+				return -1
+			}
+			return 1
+		case isNumA:
+			return -1
+		case isNumB:
+			return 1
+		case ia < ib:
+			return -1
+		default:
+			return 1
+		}
+	}
+	if len(pa.pre) < len(pb.pre) {
+		return -1
+	}
+	if len(pa.pre) > len(pb.pre) {
+		return 1
+	}
+	return 0
+}
+
+func parseDigits(s string) (int, bool) {
+	if s == "" {
+		return 0, false
+	}
+	n := 0
+	for _, ch := range s {
+		if ch < '0' || ch > '9' {
+			return 0, false
+		}
+		n = n*10 + int(ch-'0')
+	}
+	return n, true
+}
+
 func resolveVersion(raw string, goos string, exeFn func() (string, error)) string {
 	v := strings.TrimPrefix(strings.TrimSpace(raw), "v")
 	if v != "" && !IsDev(v) {

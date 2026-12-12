@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUpCircle,
+  Blocks,
   Download,
   FilePlus,
   FileText,
@@ -53,6 +54,7 @@ interface CommandPaletteProps {
   onOpenVaultModal: () => void;
   onOpenShortcuts: () => void;
   onOpenUpdates: () => void;
+  onOpenObsidian?: () => void;
 }
 
 function flattenMaps(entries: TreeEntry[]): TreeEntry[] {
@@ -89,6 +91,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onOpenVaultModal,
   onOpenShortcuts,
   onOpenUpdates,
+  onOpenObsidian,
 }) => {
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
@@ -246,6 +249,18 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         icon: <Moon size={14} />,
         run: onCycleColorMode,
       },
+      ...(onOpenObsidian
+        ? [
+            {
+              id: 'cmd:obsidian',
+              group: 'Integrations',
+              label: 'Obsidian plugin integration…',
+              meta: 'Install or upgrade .ymind plugin in Obsidian vaults',
+              icon: <Blocks size={14} />,
+              run: onOpenObsidian,
+            },
+          ]
+        : []),
       {
         id: 'cmd:updates',
         group: 'Help',
@@ -283,6 +298,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     onChangeLayout,
     onChangeTheme,
     onCycleColorMode,
+    onOpenObsidian,
     onOpenUpdates,
     onOpenShortcuts,
   ]);

@@ -74,12 +74,30 @@ export interface MindNode {
 
 export interface MindMap {
   version: number;
+  appVersion?: string;
+  minAppVersion?: string;
   id: string;
   title: string;
   createdAt: string;
   updatedAt: string;
   settings: MapSettings;
   root: MindNode;
+}
+
+export type VersionCheckStatus =
+  | 'ok'
+  | 'migrated'
+  | 'newer-app-version'
+  | 'update-required';
+
+export interface VersionCheck {
+  status: VersionCheckStatus;
+  fileSchemaVersion: number;
+  supportedSchemaVersion: number;
+  fileAppVersion?: string;
+  requiredAppVersion?: string;
+  currentAppVersion?: string;
+  reason?: string;
 }
 
 export interface VaultInfo {
@@ -109,6 +127,7 @@ export interface AppState {
   appVersion: string;
   autoCheckUpdates: boolean;
   skippedVersion?: string;
+  dismissedObsidianVaults?: string[];
 }
 
 export type UpdateState =
@@ -140,6 +159,48 @@ export interface UpdateStatus {
   checkedAt?: string;
 }
 
+export type ObsidianPluginStatus =
+  | 'not-installed'
+  | 'up-to-date'
+  | 'upgrade-available'
+  | 'newer-installed'
+  | 'dev';
+
+export interface ObsidianVaultInfo {
+  id: string;
+  name: string;
+  path: string;
+  exists: boolean;
+  isRegisteredInYourMind: boolean;
+  yourMindVaultId?: string;
+  pluginStatus: ObsidianPluginStatus;
+  installedVersion?: string;
+  bundledVersion: string;
+  pluginEnabled: boolean;
+  mapCount: number;
+  legacyMapCount: number;
+  outdatedSchemaCount: number;
+  lastOpened?: number;
+}
+
+export interface ObsidianStatus {
+  obsidianDetected: boolean;
+  bundledVersion: string;
+  bundleAvailable: boolean;
+  configPath?: string;
+  vaults: ObsidianVaultInfo[];
+  activeVaultObsidian?: ObsidianVaultInfo | null;
+  upgradeAvailableCount: number;
+}
+
+export interface VaultMigrationResult {
+  vaultPath: string;
+  renamedCount: number;
+  migratedCount: number;
+  skippedCount: number;
+  errors?: string[];
+}
+
 export interface NodeClipboard {
   node: MindNode;
   sourceNodeId: string;
@@ -151,6 +212,9 @@ export interface NodeClipboard {
 export interface OpenMapResponse {
   path: string;
   map: MindMap;
+  migratedFromVersion?: number;
+  isLegacyExtension?: boolean;
+  compatibility?: VersionCheck | null;
 }
 
 export type SaveStatus = 'saved' | 'saving' | 'dirty' | 'error';

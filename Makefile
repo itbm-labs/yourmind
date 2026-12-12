@@ -1,18 +1,22 @@
-.PHONY: help build-frontend bindings dev-desktop build-desktop package-dmg test clean
+.PHONY: help build-frontend build-obsidian bindings dev-desktop build-desktop package-dmg test clean
 
 help:
 	@echo "YourMind — local-first desktop mind mapping with Obsidian-style vaults"
 	@echo ""
-	@echo "  make build-frontend Install frontend dependencies and build frontend/dist"
+	@echo "  make build-frontend Install frontend dependencies and build frontend/dist + Obsidian plugin"
+	@echo "  make build-obsidian Build the embedded Obsidian plugin bundle (internal/obsidian/dist)"
 	@echo "  make bindings       Generate Wails v3 TypeScript bindings in frontend/bindings"
 	@echo "  make dev-desktop    Launch Wails v3 native desktop app in dev mode"
 	@echo "  make build-desktop  Build native desktop app with Wails v3"
 	@echo "  make package-dmg    Build universal macOS .app and package into a .dmg (macOS only)"
-	@echo "  make test           Run Go backend unit tests, frontend lint, and TypeScript typecheck"
-	@echo "  make clean          Remove build outputs (bin, build/bin, frontend/dist)"
+	@echo "  make test           Run frontend lint, typecheck, Obsidian plugin build, and Go tests/vet"
+	@echo "  make clean          Remove build outputs (bin, build/bin, frontend/dist, internal/obsidian/dist)"
 
 build-frontend:
 	cd frontend && npm install && npm run build
+
+build-obsidian:
+	cd frontend && npm run build:obsidian
 
 bindings:
 	wails3 generate bindings -f '-tags purego' -ts -i -clean=true
@@ -28,9 +32,9 @@ package-dmg:
 	./scripts/package-dmg.sh
 
 test:
+	cd frontend && npm run lint && npx tsc -b && npm run build:obsidian
 	go test -v -race -tags purego ./...
 	go vet -tags purego ./...
-	cd frontend && npm run lint && npx tsc -b
 
 clean:
-	rm -rf bin build/bin frontend/dist
+	rm -rf bin build/bin frontend/dist internal/obsidian/dist

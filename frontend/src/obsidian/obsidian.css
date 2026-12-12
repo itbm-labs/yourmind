@@ -1,0 +1,119 @@
+/* Obsidian leaf container reset so YourMind fills the entire tab without extra padding */
+.workspace-leaf-content[data-type='yourmind-view'] .view-content {
+  padding: 0 !important;
+  margin: 0 !important;
+  overflow: hidden !important;
+  display: flex;
+  flex-direction: column;
+}
+
+/* Prevent Obsidian's global button/input theme rules from distorting YourMind chrome */
+.yourmind-root.yourmind-obsidian button {
+  box-shadow: none;
+  background-color: transparent;
+  border: 1px solid transparent;
+  padding: 0;
+  margin: 0;
+  height: auto;
+  font-weight: inherit;
+  line-height: inherit;
+  letter-spacing: inherit;
+}
+
+.yourmind-root.yourmind-obsidian button:hover {
+  box-shadow: none;
+}
+
+.yourmind-root.yourmind-obsidian input[type='text'],
+.yourmind-root.yourmind-obsidian input[type='search'],
+.yourmind-root.yourmind-obsidian input:not([type='checkbox']):not([type='color']):not([type='file']),
+.yourmind-root.yourmind-obsidian textarea,
+.yourmind-root.yourmind-obsidian select {
+  box-shadow: none;
+}
+
+.yourmind-root.yourmind-obsidian .btn-primary {
+  background: var(--accent);
+  border-color: transparent;
+  color: #ffffff;
+  padding: 0 14px;
+  height: 34px;
+}
+
+.yourmind-root.yourmind-obsidian .btn-primary:hover:not(:disabled) {
+  background: var(--accent-hover);
+}
+
+.yourmind-root.yourmind-obsidian .btn-secondary {
+  background: var(--surface-subtle);
+  border: 1px solid var(--border-strong);
+  color: var(--text-primary);
+  padding: 0 12px;
+  height: 34px;
+}
+
+.yourmind-root.yourmind-obsidian .btn-secondary:hover:not(:disabled) {
+  background: var(--surface-hover);
+}
+
+.yourmind-root.yourmind-obsidian .icon-btn {
+  height: 32px;
+  padding: 0 8px;
+}
+
+.yourmind-root.yourmind-obsidian .icon-btn.outlined {
+  border: 1px solid var(--border-strong);
+  background: var(--surface-subtle);
+  padding: 0 10px;
+}
+
+.yourmind-root.yourmind-obsidian .icon-btn:hover:not(:disabled) {
+  background: var(--surface-hover);
+}
+
+.yourmind-root.yourmind-obsidian .icon-btn.active {
+  background: var(--surface-active);
+  color: var(--accent-text);
+}
+
+.yourmind-root.yourmind-obsidian .bottom-btn {
+  height: 30px;
+  padding: 0 9px;
+}
+
+.yourmind-root.yourmind-obsidian .bottom-btn:hover:not(:disabled) {
+  background: var(--surface-hover);
+}
+
+.yourmind-root.yourmind-obsidian .segmented-btn {
+  height: 28px;
+  padding: 0 8px;
+}
+
+.yourmind-root.yourmind-obsidian .segmented-btn.active {
+  background: var(--surface-solid);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+}
+
+.yourmind-root.yourmind-obsidian .dropdown-item,
+.yourmind-root.yourmind-obsidian .context-menu-item {
+  width: 100%;
+  padding: 7px 10px;
+}
+
+.yourmind-root.yourmind-obsidian .dropdown-item:hover,
+.yourmind-root.yourmind-obsidian .context-menu-item:hover:not(:disabled),
+.yourmind-root.yourmind-obsidian .context-menu-item.active:not(:disabled) {
+  background: var(--surface-hover);
+}
+
+.yourmind-root.yourmind-obsidian .export-option {
+  padding: 12px 13px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+}
+
+.yourmind-root.yourmind-obsidian .export-option:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}

@@ -1,25 +1,77 @@
 package model
 
+import "strings"
+
 // MapFileSuffix is the canonical file extension for YourMind map files inside a vault.
-const MapFileSuffix = ".ymind.json"
+// Using a single extension (.ymind) lets Obsidian recognise maps natively without conflicting with .json.
+const MapFileSuffix = ".ymind"
+
+// LegacyMapFileSuffix is the previous compound extension kept supported for backward compatibility.
+const LegacyMapFileSuffix = ".ymind.json"
 
 // CurrentSchemaVersion is written to all saved map files for forward compatibility.
-const CurrentSchemaVersion = 1
+// Schema v2 adds appVersion / minAppVersion compatibility metadata and canonical .ymind files.
+const CurrentSchemaVersion = 2
 
 // AttachmentsDirRel is the vault-relative directory where node file attachments are stored.
-// Keeping it dot-prefixed hides it from the Vault Explorer map tree whilst keeping files
-// portable inside the local vault folder.
+// Keeping it dot-prefixed hides it from the Vault Explorer and Obsidian File Explorer whilst
+// keeping files portable inside the local vault folder.
 const AttachmentsDirRel = ".yourmind/attachments"
+
+// HasMapSuffix reports whether name ends with either the canonical .ymind or legacy .ymind.json suffix.
+func HasMapSuffix(name string) bool {
+	lower := strings.ToLower(name)
+	return strings.HasSuffix(lower, LegacyMapFileSuffix) || strings.HasSuffix(lower, MapFileSuffix)
+}
+
+// IsLegacyMapSuffix reports whether name uses the legacy .ymind.json compound extension.
+func IsLegacyMapSuffix(name string) bool {
+	return strings.HasSuffix(strings.ToLower(name), LegacyMapFileSuffix)
+}
+
+// MapSuffixOf returns the matched suffix from name (preserving original case), preferring
+// .ymind.json before .ymind, or "" if name does not have a recognised map suffix.
+func MapSuffixOf(name string) string {
+	lower := strings.ToLower(name)
+	if strings.HasSuffix(lower, LegacyMapFileSuffix) {
+		return name[len(name)-len(LegacyMapFileSuffix):]
+	}
+	if strings.HasSuffix(lower, MapFileSuffix) {
+		return name[len(name)-len(MapFileSuffix):]
+	}
+	return ""
+}
+
+// StripMapSuffix removes a single trailing .ymind.json or .ymind suffix from name.
+func StripMapSuffix(name string) string {
+	if suf := MapSuffixOf(name); suf != "" {
+		return name[:len(name)-len(suf)]
+	}
+	return name
+}
+
+// StripAllMapSuffixes repeatedly removes trailing .ymind.json and .ymind suffixes from name.
+func StripAllMapSuffixes(name string) string {
+	for {
+		suf := MapSuffixOf(name)
+		if suf == "" {
+			return name
+		}
+		name = name[:len(name)-len(suf)]
+	}
+}
 
 // MindMap is the top-level document stored as a plain JSON file inside a vault folder.
 type MindMap struct {
-	Version   int         `json:"version"`
-	ID        string      `json:"id"`
-	Title     string      `json:"title"`
-	CreatedAt string      `json:"createdAt"`
-	UpdatedAt string      `json:"updatedAt"`
-	Settings  MapSettings `json:"settings"`
-	Root      *Node       `json:"root"`
+	Version       int         `json:"version"`
+	AppVersion    string      `json:"appVersion,omitempty"`
+	MinAppVersion string      `json:"minAppVersion,omitempty"`
+	ID            string      `json:"id"`
+	Title         string      `json:"title"`
+	CreatedAt     string      `json:"createdAt"`
+	UpdatedAt     string      `json:"updatedAt"`
+	Settings      MapSettings `json:"settings"`
+	Root          *Node       `json:"root"`
 }
 
 // MapSettings configures visual layout, lines, theme, typography, and canvas surface per map.
@@ -95,12 +147,13 @@ type TreeEntry struct {
 
 // AppConfig is persisted locally on disk in the user's OS config directory.
 type AppConfig struct {
-	Vaults           []VaultInfo       `json:"vaults"`
-	ActiveVaultID    string            `json:"activeVaultId"`
-	LastMapByVault   map[string]string `json:"lastMapByVault,omitempty"`
-	ColorMode        string            `json:"colorMode"` // system | light | dark
-	AutoCheckUpdates *bool             `json:"autoCheckUpdates,omitempty"`
-	SkippedVersion   string            `json:"skippedVersion,omitempty"`
+	Vaults                  []VaultInfo       `json:"vaults"`
+	ActiveVaultID           string            `json:"activeVaultId"`
+	LastMapByVault          map[string]string `json:"lastMapByVault,omitempty"`
+	ColorMode               string            `json:"colorMode"` // system | light | dark
+	AutoCheckUpdates        *bool             `json:"autoCheckUpdates,omitempty"`
+	SkippedVersion          string            `json:"skippedVersion,omitempty"`
+	DismissedObsidianVaults []string          `json:"dismissedObsidianVaults,omitempty"`
 }
 
 // AutoCheckUpdatesEnabled reports whether startup update checks are enabled (defaults to true).
@@ -113,15 +166,16 @@ func (c AppConfig) AutoCheckUpdatesEnabled() bool {
 
 // AppState is returned to the frontend on startup and after vault switches.
 type AppState struct {
-	Vaults           []VaultInfo `json:"vaults"`
-	ActiveVaultID    string      `json:"activeVaultId"`
-	LastMapPath      string      `json:"lastMapPath"`
-	ColorMode        string      `json:"colorMode"`
-	RuntimeMode      string      `json:"runtimeMode"` // desktop
-	HomeDir          string      `json:"homeDir"`
-	AppVersion       string      `json:"appVersion"`
-	AutoCheckUpdates bool        `json:"autoCheckUpdates"`
-	SkippedVersion   string      `json:"skippedVersion,omitempty"`
+	Vaults                  []VaultInfo `json:"vaults"`
+	ActiveVaultID           string      `json:"activeVaultId"`
+	LastMapPath             string      `json:"lastMapPath"`
+	ColorMode               string      `json:"colorMode"`
+	RuntimeMode             string      `json:"runtimeMode"` // desktop
+	HomeDir                 string      `json:"homeDir"`
+	AppVersion              string      `json:"appVersion"`
+	AutoCheckUpdates        bool        `json:"autoCheckUpdates"`
+	SkippedVersion          string      `json:"skippedVersion,omitempty"`
+	DismissedObsidianVaults []string    `json:"dismissedObsidianVaults,omitempty"`
 }
 
 // UpdateStatus describes the live status of the Wails v3 self-updater.
@@ -143,10 +197,24 @@ type UpdateStatus struct {
 	CheckedAt      string `json:"checkedAt,omitempty"`
 }
 
-// OpenMapResponse wraps a loaded mind map with its vault-relative path.
+// VersionCheck describes compatibility between a loaded map file and the running YourMind version.
+type VersionCheck struct {
+	Status                 string `json:"status"` // ok | migrated | newer-app-version | update-required
+	FileSchemaVersion      int    `json:"fileSchemaVersion"`
+	SupportedSchemaVersion int    `json:"supportedSchemaVersion"`
+	FileAppVersion         string `json:"fileAppVersion,omitempty"`
+	RequiredAppVersion     string `json:"requiredAppVersion,omitempty"`
+	CurrentAppVersion      string `json:"currentAppVersion,omitempty"`
+	Reason                 string `json:"reason,omitempty"`
+}
+
+// OpenMapResponse wraps a loaded mind map with its vault-relative path and version check metadata.
 type OpenMapResponse struct {
-	Path string  `json:"path"`
-	Map  MindMap `json:"map"`
+	Path                string        `json:"path"`
+	Map                 MindMap       `json:"map"`
+	MigratedFromVersion int           `json:"migratedFromVersion,omitempty"`
+	IsLegacyExtension   bool          `json:"isLegacyExtension,omitempty"`
+	Compatibility       *VersionCheck `json:"compatibility,omitempty"`
 }
 
 // DefaultMapSettings returns sensible defaults for a newly created map.

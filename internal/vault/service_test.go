@@ -63,7 +63,7 @@ func TestVaultLifecycleAndFolderSaving(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateMap: %v", err)
 	}
-	wantRel := "Projects/Q4 Strategy/Launch Plan.ymind.json"
+	wantRel := "Projects/Q4 Strategy/Launch Plan.ymind"
 	if created.Path != wantRel {
 		t.Fatalf("got path %q, want %q", created.Path, wantRel)
 	}
@@ -93,7 +93,7 @@ func TestVaultLifecycleAndFolderSaving(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RenameEntry: %v", err)
 	}
-	if renamedPath != "Projects/Q4 Strategy/Q4 Launch.ymind.json" {
+	if renamedPath != "Projects/Q4 Strategy/Q4 Launch.ymind" {
 		t.Fatalf("unexpected renamed path: %q", renamedPath)
 	}
 
@@ -102,7 +102,7 @@ func TestVaultLifecycleAndFolderSaving(t *testing.T) {
 	if err != nil {
 		t.Fatalf("MoveEntry: %v", err)
 	}
-	if movedPath != "Getting Started/Q4 Launch.ymind.json" {
+	if movedPath != "Getting Started/Q4 Launch.ymind" {
 		t.Fatalf("unexpected moved path: %q", movedPath)
 	}
 
@@ -111,7 +111,7 @@ func TestVaultLifecycleAndFolderSaving(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DuplicateMap: %v", err)
 	}
-	if dup.Path != "Getting Started/Q4 Launch (Copy).ymind.json" {
+	if dup.Path != "Getting Started/Q4 Launch (Copy).ymind" {
 		t.Fatalf("unexpected duplicate path: %q", dup.Path)
 	}
 
@@ -131,7 +131,7 @@ func TestVaultLifecycleAndFolderSaving(t *testing.T) {
 	if len(state.Vaults) != 0 {
 		t.Fatalf("expected 0 vaults after remove, got %d", len(state.Vaults))
 	}
-	if _, err := os.Stat(filepath.Join(vaultDir, "Getting Started", "Q4 Launch.ymind.json")); err != nil {
+	if _, err := os.Stat(filepath.Join(vaultDir, "Getting Started", "Q4 Launch.ymind")); err != nil {
 		t.Fatalf("files on disk should remain intact after RemoveVault: %v", err)
 	}
 }
@@ -208,9 +208,9 @@ func TestPathTraversalAndDotSegmentRejection(t *testing.T) {
 		}
 	}
 
-	// Ensure legitimate in-vault secret.ymind.json survived all rejected DeleteEntry calls.
-	if _, err := svc.ReadMap(v.ID, "secret.ymind.json"); err != nil {
-		t.Fatalf("in-vault secret.ymind.json should still exist: %v", err)
+	// Ensure legitimate in-vault secret.ymind survived all rejected DeleteEntry calls.
+	if _, err := svc.ReadMap(v.ID, "secret.ymind"); err != nil {
+		t.Fatalf("in-vault secret.ymind should still exist: %v", err)
 	}
 }
 
@@ -681,8 +681,8 @@ func TestRenameEntryEdgeCases(t *testing.T) {
 	if err != nil {
 		t.Fatalf("case-only RenameEntry: %v", err)
 	}
-	if renamed != "Notes.ymind.json" {
-		t.Fatalf("renamed = %q, want Notes.ymind.json", renamed)
+	if renamed != "Notes.ymind" {
+		t.Fatalf("renamed = %q, want Notes.ymind", renamed)
 	}
 	reloaded, err := svc.ReadMap(v.ID, renamed)
 	if err != nil {
@@ -692,7 +692,7 @@ func TestRenameEntryEdgeCases(t *testing.T) {
 		t.Fatalf("doc.Title = %q, want %q", reloaded.Map.Title, "Notes")
 	}
 
-	// Case-insensitive .YMIND.JSON suffix stripping in RenameEntry & DuplicateMap.
+	// Case-insensitive .YMIND.JSON legacy suffix stripping in RenameEntry & DuplicateMap.
 	upperRenamed, err := svc.RenameEntry(v.ID, renamed, "Strategy.YMIND.JSON")
 	if err != nil {
 		t.Fatalf("RenameEntry uppercase suffix: %v", err)
@@ -721,7 +721,10 @@ func TestRenameEntryEdgeCases(t *testing.T) {
 		t.Fatalf("DuplicateMap Title = %q, want %q", dup.Map.Title, "Strategy (Copy)")
 	}
 
-	// Reject empty/reserved stems with .ymind.json suffix.
+	// Reject empty/reserved stems with .ymind or .ymind.json suffix.
+	if _, err := svc.RenameEntry(v.ID, upperRenamed, ".ymind"); err == nil {
+		t.Fatalf("expected error for '.ymind' rename")
+	}
 	if _, err := svc.RenameEntry(v.ID, upperRenamed, ".ymind.json"); err == nil {
 		t.Fatalf("expected error for '.ymind.json' rename")
 	}
@@ -737,8 +740,8 @@ func TestRenameEntryEdgeCases(t *testing.T) {
 			t.Fatalf("CreateMap alpha: %v", err)
 		}
 		srcAbs := filepath.Join(vaultDir, src.Path)
-		sameCaseAlias := filepath.Join(vaultDir, "Alpha.ymind.json")
-		otherAlias := filepath.Join(vaultDir, "beta.ymind.json")
+		sameCaseAlias := filepath.Join(vaultDir, "Alpha.ymind")
+		otherAlias := filepath.Join(vaultDir, "beta.ymind")
 		if err := os.Link(srcAbs, sameCaseAlias); err != nil {
 			t.Fatalf("os.Link same-case alias: %v", err)
 		}
@@ -751,7 +754,7 @@ func TestRenameEntryEdgeCases(t *testing.T) {
 			t.Fatalf("expected conflict error for unrelated hard link, got %v", err)
 		}
 		// Case-matching alias pointing to same inode (simulating case-insensitive FS) must be permitted.
-		if got, err := svc.RenameEntry(v.ID, src.Path, "Alpha"); err != nil || got != "Alpha.ymind.json" {
+		if got, err := svc.RenameEntry(v.ID, src.Path, "Alpha"); err != nil || got != "Alpha.ymind" {
 			t.Fatalf("expected os.SameFile case-only rename to succeed, got path=%q err=%v", got, err)
 		}
 	}
@@ -969,12 +972,12 @@ func TestCreateMapDuplicateAndSeedTitleSync(t *testing.T) {
 		t.Fatalf("AddVault: %v", err)
 	}
 
-	// CreateMap strips trailing .ymind.json (case-insensitively) to avoid double suffix.
+	// CreateMap strips trailing .ymind.json / .ymind (case-insensitively) to avoid double suffix.
 	first, err := svc.CreateMap(v.ID, "", "Roadmap.YMIND.JSON", nil)
 	if err != nil {
 		t.Fatalf("CreateMap first: %v", err)
 	}
-	if first.Path != "Roadmap.ymind.json" || first.Map.Title != "Roadmap" {
+	if first.Path != "Roadmap.ymind" || first.Map.Title != "Roadmap" {
 		t.Fatalf("unexpected first map: path=%q title=%q", first.Path, first.Map.Title)
 	}
 
@@ -983,7 +986,7 @@ func TestCreateMapDuplicateAndSeedTitleSync(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateMap second: %v", err)
 	}
-	if second.Path != "Roadmap 2.ymind.json" || second.Map.Title != "Roadmap 2" || second.Map.Root.Text != "Roadmap 2" {
+	if second.Path != "Roadmap 2.ymind" || second.Map.Title != "Roadmap 2" || second.Map.Root.Text != "Roadmap 2" {
 		t.Fatalf("unexpected second map: path=%q title=%q root=%q", second.Path, second.Map.Title, second.Map.Root.Text)
 	}
 
@@ -992,19 +995,19 @@ func TestCreateMapDuplicateAndSeedTitleSync(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DuplicateMap 1: %v", err)
 	}
-	if dup1.Path != "Roadmap (Copy).ymind.json" || dup1.Map.Title != "Roadmap (Copy)" {
+	if dup1.Path != "Roadmap (Copy).ymind" || dup1.Map.Title != "Roadmap (Copy)" {
 		t.Fatalf("unexpected dup1: path=%q title=%q", dup1.Path, dup1.Map.Title)
 	}
 	dup2, err := svc.DuplicateMap(v.ID, first.Path)
 	if err != nil {
 		t.Fatalf("DuplicateMap 2: %v", err)
 	}
-	if dup2.Path != "Roadmap (Copy) 2.ymind.json" || dup2.Map.Title != "Roadmap (Copy) 2" {
+	if dup2.Path != "Roadmap (Copy) 2.ymind" || dup2.Map.Title != "Roadmap (Copy) 2" {
 		t.Fatalf("unexpected dup2: path=%q title=%q", dup2.Path, dup2.Map.Title)
 	}
 
 	// Verify seedWelcomeMapsLocked records the ACTUAL created path in LastMapByVault
-	// even if "Getting Started/Welcome to YourMind.ymind.json" already existed.
+	// even if "Getting Started/Welcome to YourMind.ymind" already existed.
 	if _, err := svc.CreateMap(v.ID, "Getting Started", "Welcome to YourMind", nil); err != nil {
 		t.Fatalf("pre-create Welcome map: %v", err)
 	}
@@ -1014,7 +1017,7 @@ func TestCreateMapDuplicateAndSeedTitleSync(t *testing.T) {
 	if err != nil {
 		t.Fatalf("seedWelcomeMapsLocked: %v", err)
 	}
-	wantSeedPath := "Getting Started/Welcome to YourMind 2.ymind.json"
+	wantSeedPath := "Getting Started/Welcome to YourMind 2.ymind"
 	if got := svc.GetState().LastMapPath; got != wantSeedPath {
 		t.Fatalf("LastMapPath = %q, want %q", got, wantSeedPath)
 	}

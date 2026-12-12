@@ -71,10 +71,10 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     try {
       setError(null);
       exportAsJson(map);
-      onExported(`Exported ${map.title}.ymind.json`);
+      onExported(`Exported ${map.title}.ymind`);
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'JSON export failed');
+      setError(err instanceof Error ? err.message : 'YourMind export failed');
     }
   };
 
@@ -200,10 +200,10 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             >
               <span className="export-option-title">
                 <FileJson size={16} style={{ color: 'var(--accent-text)' }} />
-                <span>YourMind JSON</span>
+                <span>YourMind (.ymind)</span>
               </span>
               <span className="export-option-desc">
-                Full lossless .ymind.json backup file.
+                Full lossless .ymind backup file.
               </span>
             </button>
           </div>

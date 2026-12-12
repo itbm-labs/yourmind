@@ -287,10 +287,11 @@ export const Canvas: React.FC<CanvasProps> = ({
           }
         }
 
+        const vpRect = viewportRef.current?.getBoundingClientRect();
         const nextDrag: DragState = {
           ...currentDrag,
-          curX: e.clientX,
-          curY: e.clientY,
+          curX: vpRect ? e.clientX - vpRect.left : e.clientX,
+          curY: vpRect ? e.clientY - vpRect.top : e.clientY,
           active,
           dropTargetId,
         };

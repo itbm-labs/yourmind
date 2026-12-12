@@ -8,8 +8,15 @@ import type {
   MindNode,
   NodeShape,
   ThemeId,
+  VersionCheck,
 } from '../types/mindmap';
 import { computeLayout } from './layoutEngine';
+import {
+  CURRENT_SCHEMA_VERSION,
+  MAP_FILE_SUFFIX,
+  checkMapCompatibility,
+  migrateMindMap,
+} from './schemaVersion';
 import {
   DEFAULT_CUSTOM_PALETTE,
   getContrastTextColor,
@@ -402,7 +409,35 @@ export function exportAsJson(map: MindMap): void {
   const blob = new Blob([JSON.stringify(map, null, 2) + '\n'], {
     type: 'application/json;charset=utf-8',
   });
-  triggerFileDownload(blob, `${safeFilename(map.title)}.ymind.json`);
+  triggerFileDownload(blob, `${safeFilename(map.title)}${MAP_FILE_SUFFIX}`);
+}
+
+/**
+ * Creates a brand-new MindMap document stamped with the current schema and app version.
+ */
+export function createEmptyMindMap(title: string, appVersion?: string): MindMap {
+  const now = new Date().toISOString();
+  const cleanTitle = title.trim() || 'Untitled map';
+  return {
+    version: CURRENT_SCHEMA_VERSION,
+    ...(appVersion ? { appVersion: appVersion.replace(/^v/i, '') } : {}),
+    id: generateMapId(),
+    title: cleanTitle,
+    createdAt: now,
+    updatedAt: now,
+    settings: {
+      layout: 'mindmap',
+      lineStyle: 'curved',
+      theme: 'mint',
+      font: 'inter',
+      background: 'dots',
+    },
+    root: {
+      id: 'root',
+      text: cleanTitle,
+      children: [],
+    },
+  };
 }
 
 /**
@@ -507,7 +542,7 @@ export function parseMarkdownToMap(markdown: string, fallbackTitle: string): Min
   });
 
   return {
-    version: 1,
+    version: CURRENT_SCHEMA_VERSION,
     id: generateMapId(),
     title: root.text,
     createdAt: now,
@@ -785,8 +820,16 @@ export function normaliseMindMap(raw: unknown, fallbackTitle = 'Untitled map'): 
   const title = rawTitle || (root.text.trim().length > 0 ? root.text : safeFallback);
   const version =
     typeof obj.version === 'number' && Number.isFinite(obj.version) && obj.version > 0
-      ? obj.version
+      ? Math.floor(obj.version)
       : 1;
+  const appVersion =
+    typeof obj.appVersion === 'string' && obj.appVersion.trim().length > 0
+      ? stripAsciiControlChars(obj.appVersion).trim().replace(/^v/i, '').slice(0, 64)
+      : undefined;
+  const minAppVersion =
+    typeof obj.minAppVersion === 'string' && obj.minAppVersion.trim().length > 0
+      ? stripAsciiControlChars(obj.minAppVersion).trim().replace(/^v/i, '').slice(0, 64)
+      : undefined;
   const id =
     typeof obj.id === 'string' && obj.id.trim().length > 0 ? obj.id.trim() : generateMapId();
   const createdAt =
@@ -796,6 +839,8 @@ export function normaliseMindMap(raw: unknown, fallbackTitle = 'Untitled map'): 
 
   return {
     version,
+    ...(appVersion ? { appVersion } : {}),
+    ...(minAppVersion ? { minAppVersion } : {}),
     id,
     title,
     createdAt,
@@ -806,13 +851,56 @@ export function normaliseMindMap(raw: unknown, fallbackTitle = 'Untitled map'): 
 }
 
 /**
- * Parses an imported .ymind.json / .json file into a normalised MindMap.
+ * Parses a raw .ymind / .ymind.json string, runs version compatibility checks against
+ * runningVersion, and auto-migrates older schemas (v1 -> v2) in memory.
+ */
+export function parseAndCheckMindMap(
+  raw: string,
+  fallbackTitle: string,
+  runningVersion: string,
+): { map: MindMap; compatibility: VersionCheck; migratedFromVersion: number } {
+  const parsed: unknown = JSON.parse(raw);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('File does not appear to be a valid YourMind (.ymind) mind map');
+  }
+  const obj = parsed as Record<string, unknown>;
+  const rawVersion =
+    typeof obj.version === 'number' && Number.isFinite(obj.version) && obj.version > 0
+      ? Math.floor(obj.version)
+      : 1;
+  const rawAppVersion = typeof obj.appVersion === 'string' ? obj.appVersion : undefined;
+  const rawMinAppVersion = typeof obj.minAppVersion === 'string' ? obj.minAppVersion : undefined;
+
+  const compatibility = checkMapCompatibility(
+    rawVersion,
+    rawAppVersion,
+    rawMinAppVersion,
+    runningVersion,
+  );
+
+  let map = normaliseMindMap(parsed, fallbackTitle);
+  let migratedFromVersion = 0;
+  if (compatibility.status === 'migrated') {
+    const mig = migrateMindMap(map);
+    map = mig.map;
+    migratedFromVersion = mig.migratedFromVersion;
+  } else if (rawVersion > CURRENT_SCHEMA_VERSION) {
+    map = { ...map, version: rawVersion };
+  }
+
+  return { map, compatibility, migratedFromVersion };
+}
+
+/**
+ * Parses an imported .ymind / .ymind.json / .json file into a normalised MindMap.
  */
 export function parseJsonToMap(raw: string, fallbackTitle: string): MindMap {
   const parsed: unknown = JSON.parse(raw);
   const normalised = normaliseMindMap(parsed, fallbackTitle);
+  const migrated =
+    normalised.version < CURRENT_SCHEMA_VERSION ? migrateMindMap(normalised).map : normalised;
   return {
-    ...normalised,
+    ...migrated,
     id: generateMapId(),
     updatedAt: new Date().toISOString(),
   };

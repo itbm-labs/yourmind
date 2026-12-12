@@ -39,20 +39,21 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
-      - name: Run Go unit tests and vet
-        run: |
-          go test -v -race -tags purego ./...
-          go vet -tags purego ./...
-
       - name: Install frontend dependencies
         working-directory: frontend
         run: npm ci
 
-      - name: Lint and typecheck frontend
+      - name: Lint, typecheck, and build Obsidian plugin
         working-directory: frontend
         run: |
           npm run lint
           npx tsc -b
+          npm run build:obsidian
+
+      - name: Run Go unit tests and vet
+        run: |
+          go test -v -race -tags purego ./...
+          go vet -tags purego ./...
 
   build-macos-dmg:
     name: Build macOS Universal DMG & Update Archive
@@ -163,6 +164,8 @@ jobs:
         run: |
           set -euo pipefail
           wails3 task darwin:package:universal APP_VERSION="${GO_VERSION}"
+          test -s internal/obsidian/dist/main.js
+          test -s internal/obsidian/dist/styles.css
           ARCHS="$(lipo -archs bin/YourMind.app/Contents/MacOS/YourMind)"
           echo "Built universal binary architectures: ${ARCHS}"
           grep -qw "x86_64" <<< "${ARCHS}"

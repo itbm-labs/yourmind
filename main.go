@@ -6,6 +6,7 @@ import (
 
 	"github.com/itbm-labs/yourmind/frontend"
 	"github.com/itbm-labs/yourmind/internal/config"
+	"github.com/itbm-labs/yourmind/internal/obsidian"
 	"github.com/itbm-labs/yourmind/internal/update"
 	"github.com/itbm-labs/yourmind/internal/vault"
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -62,9 +63,11 @@ func main() {
 	}
 
 	svc := vault.NewService(store)
+	obsSvc := obsidian.NewService(store, svc)
 	updateMgr := update.NewManager(store, update.Options{})
 	appService := NewApp(svc)
 	appService.SetUpdater(updateMgr)
+	appService.SetObsidian(obsSvc)
 
 	distFS, err := frontend.DistFS()
 	if err != nil {

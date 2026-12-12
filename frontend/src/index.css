@@ -1,4 +1,5 @@
-:root {
+:root,
+.yourmind-root {
   --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   --font-mono: 'JetBrains Mono', 'SFMono-Regular', Menlo, Consolas, monospace;
 
@@ -45,7 +46,8 @@
   --chrome-inset: 12px;
 }
 
-[data-theme='dark'] {
+[data-theme='dark'],
+.yourmind-root[data-theme='dark'] {
   --canvas-bg: #101217;
   --surface: rgba(23, 26, 33, 0.92);
   --surface-solid: #181b23;
@@ -80,15 +82,14 @@
   --dot-svg: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'%3E%3Cpath d='M12 10v4M10 12h4' stroke='%232c3240' stroke-width='1.1' stroke-linecap='round'/%3E%3C/svg%3E");
 }
 
-*,
-*::before,
-*::after {
+.yourmind-root,
+.yourmind-root *,
+.yourmind-root *::before,
+.yourmind-root *::after {
   box-sizing: border-box;
 }
 
-html,
-body,
-#root {
+.yourmind-root {
   margin: 0;
   padding: 0;
   width: 100%;
@@ -100,6 +101,7 @@ body,
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   user-select: none;
+  outline: none;
 }
 
 @keyframes spin {
@@ -111,45 +113,45 @@ body,
   }
 }
 
-button,
-input,
-textarea,
-select {
+.yourmind-root button,
+.yourmind-root input,
+.yourmind-root textarea,
+.yourmind-root select {
   font-family: inherit;
   color: inherit;
 }
 
-button {
+.yourmind-root button {
   cursor: pointer;
 }
 
-button:focus-visible,
-input:focus-visible,
-textarea:focus-visible,
-select:focus-visible {
+.yourmind-root button:focus-visible,
+.yourmind-root input:focus-visible,
+.yourmind-root textarea:focus-visible,
+.yourmind-root select:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 
-.node-inline-editor:focus-visible,
-.find-input:focus-visible,
-.palette-input:focus-visible,
-.vault-search-input:focus-visible,
-.tree-inline-input:focus-visible,
-.map-title-input:focus-visible,
-.md-textarea:focus-visible {
+.yourmind-root .node-inline-editor:focus-visible,
+.yourmind-root .find-input:focus-visible,
+.yourmind-root .palette-input:focus-visible,
+.yourmind-root .vault-search-input:focus-visible,
+.yourmind-root .tree-inline-input:focus-visible,
+.yourmind-root .map-title-input:focus-visible,
+.yourmind-root .md-textarea:focus-visible {
   outline: none;
 }
 
 /* Custom thin scrollbars */
-::-webkit-scrollbar {
+.yourmind-root ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
-::-webkit-scrollbar-track {
+.yourmind-root ::-webkit-scrollbar-track {
   background: transparent;
 }
-::-webkit-scrollbar-thumb {
+.yourmind-root ::-webkit-scrollbar-thumb {
   background: var(--border-strong);
   border-radius: 999px;
 }
@@ -157,10 +159,11 @@ select:focus-visible {
 /* App Shell */
 .app-shell {
   position: relative;
-  width: 100vw;
-  height: 100vh;
+  width: 100%;
+  height: 100%;
   overflow: hidden;
   background: var(--canvas-bg);
+  isolation: isolate;
 }
 
 /* Shared Floating Surface */
@@ -174,7 +177,7 @@ select:focus-visible {
 
 /* Top Bar */
 .topbar {
-  position: fixed;
+  position: absolute;
   top: var(--chrome-inset);
   left: var(--chrome-inset);
   right: var(--chrome-inset);
@@ -487,7 +490,7 @@ select:focus-visible {
 
 /* Left Sidebar — Obsidian Vault Explorer & Outline */
 .left-sidebar {
-  position: fixed;
+  position: absolute;
   top: calc(var(--topbar-height) + var(--chrome-inset) * 2);
   left: var(--chrome-inset);
   bottom: var(--chrome-inset);
@@ -791,7 +794,7 @@ select:focus-visible {
 
 /* Right Floating Inspector Panel */
 .inspector {
-  position: fixed;
+  position: absolute;
   top: calc(var(--topbar-height) + var(--chrome-inset) * 2);
   right: var(--chrome-inset);
   bottom: var(--chrome-inset);
@@ -1221,7 +1224,7 @@ select:focus-visible {
 
 /* Drag Ghost */
 .drag-ghost {
-  position: fixed;
+  position: absolute;
   pointer-events: none;
   z-index: 90;
   padding: 7px 14px;
@@ -1235,7 +1238,7 @@ select:focus-visible {
 
 /* Focus Mode Breadcrumb Pill */
 .focus-pill {
-  position: fixed;
+  position: absolute;
   top: calc(var(--topbar-height) + var(--chrome-inset) * 2 + 4px);
   left: 50%;
   transform: translateX(-50%);
@@ -1271,7 +1274,7 @@ select:focus-visible {
 
 /* Find Overlay Bar */
 .find-pill {
-  position: fixed;
+  position: absolute;
   top: calc(var(--topbar-height) + var(--chrome-inset) * 2 + 4px);
   left: 50%;
   transform: translateX(-50%);
@@ -1306,7 +1309,7 @@ select:focus-visible {
 
 /* Bottom-Center Floating Action Pill */
 .bottom-bar {
-  position: fixed;
+  position: absolute;
   bottom: 16px;
   left: 50%;
   transform: translateX(-50%);
@@ -1338,7 +1341,7 @@ select:focus-visible {
 
 /* Bottom-Left Minimap */
 .minimap-card {
-  position: fixed;
+  position: absolute;
   bottom: 16px;
   left: 16px;
   width: 148px;
@@ -1392,7 +1395,7 @@ select:focus-visible {
 
 /* Modals (Command Palette, Vault Manager, Export, Shortcuts) */
 .modal-backdrop {
-  position: fixed;
+  position: absolute;
   inset: 0;
   background: var(--backdrop);
   backdrop-filter: blur(4px);
@@ -1526,7 +1529,7 @@ select:focus-visible {
   color: var(--text-muted);
 }
 
-kbd {
+.yourmind-root kbd {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1795,7 +1798,7 @@ kbd {
 
 /* Inline Toast */
 .toast {
-  position: fixed;
+  position: absolute;
   bottom: 72px;
   left: 50%;
   transform: translateX(-50%);
@@ -1915,7 +1918,7 @@ kbd {
 
 /* Right-Click Context Menu */
 .context-menu {
-  position: fixed;
+  position: absolute;
   min-width: 224px;
   max-width: 280px;
   padding: 6px;
@@ -2363,7 +2366,7 @@ kbd {
 
 /* Floating Right Node Details Drawer */
 .details-drawer {
-  position: fixed;
+  position: absolute;
   top: calc(var(--topbar-height) + var(--chrome-inset) * 2);
   right: var(--chrome-inset);
   bottom: var(--chrome-inset);
@@ -3292,7 +3295,7 @@ kbd {
     width: 260px;
   }
   .details-drawer {
-    width: calc(100vw - var(--chrome-inset) * 2);
+    width: calc(100% - var(--chrome-inset) * 2);
     max-width: 380px;
   }
   .shortcuts-grid {
@@ -3301,4 +3304,282 @@ kbd {
   .minimap-card {
     display: none;
   }
+}
+
+/* Version Guard Overlay (Newer Schema / App Version Protection) */
+.version-guard-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 95;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: var(--canvas-bg);
+}
+
+.version-guard-card {
+  width: 100%;
+  max-width: 480px;
+  border-radius: 18px;
+  padding: 28px 28px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  text-align: center;
+  align-items: center;
+}
+
+.version-guard-icon {
+  width: 48px;
+  height: 48px;
+  border-radius: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(245, 158, 11, 0.14);
+  color: #d97706;
+}
+
+.yourmind-root[data-theme='dark'] .version-guard-icon {
+  background: rgba(251, 191, 36, 0.15);
+  color: #fbbf24;
+}
+
+.version-guard-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--text-primary);
+}
+
+.version-guard-desc {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+
+.version-guard-meta {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+
+.version-guard-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+/* Read-Only Preview Banner */
+.readonly-pill {
+  position: absolute;
+  top: calc(var(--topbar-height) + var(--chrome-inset) * 2 + 4px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 42;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: var(--radius-pill);
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-primary);
+  border: 1px solid rgba(245, 158, 11, 0.4);
+  background: var(--surface);
+  box-shadow: var(--chrome-shadow);
+  max-width: calc(100% - 48px);
+}
+
+.readonly-pill-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: var(--radius-pill);
+  background: rgba(245, 158, 11, 0.16);
+  color: #b45309;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.yourmind-root[data-theme='dark'] .readonly-pill-badge {
+  background: rgba(251, 191, 36, 0.16);
+  color: #fbbf24;
+}
+
+/* Obsidian Integration Prompt Banner */
+.obsidian-prompt-banner {
+  margin: 8px 10px 4px;
+  padding: 10px 11px;
+  border-radius: 11px;
+  border: 1px solid var(--border-strong);
+  background: var(--accent-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.obsidian-prompt-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.obsidian-prompt-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.obsidian-prompt-copy {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+
+.obsidian-prompt-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+/* Obsidian Integration Modal */
+.obsidian-vault-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 340px;
+  overflow-y: auto;
+}
+
+.obsidian-vault-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 13px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+}
+
+.obsidian-vault-row.upgrade {
+  border-color: rgba(13, 138, 120, 0.35);
+  background: var(--accent-soft);
+}
+
+.obsidian-vault-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+}
+
+.obsidian-vault-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.obsidian-vault-badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 2px;
+}
+
+.obsidian-vault-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.badge-warn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: var(--radius-pill);
+  font-size: 11px;
+  font-weight: 600;
+  background: rgba(245, 158, 11, 0.16);
+  color: #b45309;
+}
+
+.yourmind-root[data-theme='dark'] .badge-warn {
+  background: rgba(251, 191, 36, 0.18);
+  color: #fbbf24;
+}
+
+.badge-neutral {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: var(--radius-pill);
+  font-size: 11px;
+  font-weight: 500;
+  background: var(--surface-hover);
+  color: var(--text-secondary);
+}
+
+/* Obsidian Mode Compact Outline Sidebar */
+.obsidian-outline-sidebar {
+  position: absolute;
+  top: calc(var(--topbar-height) + var(--chrome-inset) * 2);
+  left: var(--chrome-inset);
+  bottom: var(--chrome-inset);
+  width: 268px;
+  border-radius: var(--radius-lg);
+  z-index: 35;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.obsidian-outline-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.obsidian-outline-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 6px;
+}
+
+/* Obsidian Plugin Badge Dot */
+.topbar-dot {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--accent);
+  box-shadow: 0 0 0 2px var(--surface-solid);
 }

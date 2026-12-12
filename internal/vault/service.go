@@ -66,8 +66,9 @@ func (e notFoundError) Unwrap() error { return os.ErrNotExist }
 // It contains zero AI, cloud, or network logic: every operation reads and writes
 // plain files directly within registered local vault folders.
 type Service struct {
-	mu    sync.RWMutex
-	store *config.Store
+	mu           sync.RWMutex
+	store        *config.Store
+	appVersionFn func() string
 }
 
 // NewService constructs a vault service backed by the given local config store.
@@ -75,6 +76,21 @@ func NewService(store *config.Store) *Service {
 	return &Service{
 		store: store,
 	}
+}
+
+// SetAppVersionProvider overrides the version string stamped into saved mind maps
+// and used for version compatibility checks (primarily for tests).
+func (s *Service) SetAppVersionProvider(fn func() string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.appVersionFn = fn
+}
+
+func (s *Service) currentAppVersion() string {
+	if s.appVersionFn != nil {
+		return s.appVersionFn()
+	}
+	return version.Current()
 }
 
 // GetState returns registered vaults, active vault, last opened map, and preferences.
@@ -87,16 +103,35 @@ func (s *Service) GetState() model.AppState {
 	}
 	homeDir, _ := os.UserHomeDir()
 	return model.AppState{
-		Vaults:           vaults,
-		ActiveVaultID:    cfg.ActiveVaultID,
-		LastMapPath:      cfg.LastMapByVault[cfg.ActiveVaultID],
-		ColorMode:        cfg.ColorMode,
-		RuntimeMode:      "desktop",
-		HomeDir:          homeDir,
-		AppVersion:       version.Current(),
-		AutoCheckUpdates: cfg.AutoCheckUpdatesEnabled(),
-		SkippedVersion:   cfg.SkippedVersion,
+		Vaults:                  vaults,
+		ActiveVaultID:           cfg.ActiveVaultID,
+		LastMapPath:             cfg.LastMapByVault[cfg.ActiveVaultID],
+		ColorMode:               cfg.ColorMode,
+		RuntimeMode:             "desktop",
+		HomeDir:                 homeDir,
+		AppVersion:              s.currentAppVersion(),
+		AutoCheckUpdates:        cfg.AutoCheckUpdatesEnabled(),
+		SkippedVersion:          cfg.SkippedVersion,
+		DismissedObsidianVaults: cfg.DismissedObsidianVaults,
 	}
+}
+
+// DismissObsidianPrompt records a vault path so YourMind stops showing the inline
+// Obsidian plugin install/upgrade prompt banner for that vault.
+func (s *Service) DismissObsidianPrompt(rawVaultPath string) error {
+	clean := canonicaliseExistingDir(strings.TrimSpace(rawVaultPath))
+	if clean == "" {
+		return errors.New("vault path cannot be empty")
+	}
+	return s.store.Update(func(cfg *model.AppConfig) error {
+		for _, existing := range cfg.DismissedObsidianVaults {
+			if canonicaliseExistingDir(existing) == clean {
+				return nil
+			}
+		}
+		cfg.DismissedObsidianVaults = append(cfg.DismissedObsidianVaults, clean)
+		return nil
+	})
 }
 
 // SetColorMode saves the preferred theme mode ("light", "dark", or "system").
@@ -491,11 +526,12 @@ func (s *Service) createMapLocked(vaultID, folderRel, title string, initial *mod
 	}
 
 	now := time.Now().UTC().Format(time.RFC3339)
+	appVer := s.currentAppVersion()
 	var doc model.MindMap
 	if initial != nil {
 		doc = *initial
-		if doc.Version == 0 {
-			doc.Version = model.CurrentSchemaVersion
+		if doc.Version < model.CurrentSchemaVersion {
+			doc, _ = MigrateMindMap(doc)
 		}
 		if doc.ID == "" {
 			doc.ID = "map_" + shortID()
@@ -507,14 +543,18 @@ func (s *Service) createMapLocked(vaultID, folderRel, title string, initial *mod
 			doc.CreatedAt = now
 		}
 		doc.UpdatedAt = now
+		if appVer != "" {
+			doc.AppVersion = appVer
+		}
 	} else {
 		doc = model.MindMap{
-			Version:   model.CurrentSchemaVersion,
-			ID:        "map_" + shortID(),
-			Title:     displayTitle,
-			CreatedAt: now,
-			UpdatedAt: now,
-			Settings:  model.DefaultMapSettings(),
+			Version:    model.CurrentSchemaVersion,
+			AppVersion: appVer,
+			ID:         "map_" + shortID(),
+			Title:      displayTitle,
+			CreatedAt:  now,
+			UpdatedAt:  now,
+			Settings:   model.DefaultMapSettings(),
 			Root: &model.Node{
 				ID:       "root",
 				Text:     displayTitle,
@@ -572,13 +612,16 @@ func (s *Service) createMapLocked(vaultID, folderRel, title string, initial *mod
 	}
 	s.rememberLastMap(resolvedID, relPath)
 
+	compat := CheckMapCompatibility(doc.Version, doc.AppVersion, doc.MinAppVersion, appVer)
 	return model.OpenMapResponse{
-		Path: relPath,
-		Map:  doc,
+		Path:          relPath,
+		Map:           doc,
+		Compatibility: &compat,
 	}, nil
 }
 
-// ReadMap loads a .ymind.json mind map from the active vault.
+// ReadMap loads a .ymind or legacy .ymind.json mind map from the active vault,
+// running schema migration for older files and returning version compatibility metadata.
 func (s *Service) ReadMap(vaultID, relPath string) (model.OpenMapResponse, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -601,7 +644,7 @@ func (s *Service) readMapLocked(vaultID, relPath string, rememberLast bool) (mod
 		return model.OpenMapResponse{}, errors.New("map path cannot be empty")
 	}
 	if !hasMapSuffix(norm) {
-		return model.OpenMapResponse{}, errors.New("map path must end with " + model.MapFileSuffix)
+		return model.OpenMapResponse{}, errors.New("map path must end with " + model.MapFileSuffix + " or " + model.LegacyMapFileSuffix)
 	}
 	if err := checkNoSymlinksInRoot(r, norm); err != nil {
 		return model.OpenMapResponse{}, err
@@ -615,17 +658,37 @@ func (s *Service) readMapLocked(vaultID, relPath string, rememberLast bool) (mod
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		return model.OpenMapResponse{}, fmt.Errorf("parse map json: %w", err)
 	}
+
+	compat := CheckMapCompatibility(doc.Version, doc.AppVersion, doc.MinAppVersion, s.currentAppVersion())
+	migratedFrom := 0
+	if compat.Status == "migrated" {
+		doc, migratedFrom = MigrateMindMap(doc)
+	}
+
+	rawVersion := doc.Version
 	doc, err = normaliseMindMap(doc, stripMapSuffix(path.Base(norm)), false)
 	if err != nil {
 		return model.OpenMapResponse{}, err
 	}
+	// Preserve higher schema versions so callers can see the exact file version.
+	if rawVersion > model.CurrentSchemaVersion {
+		doc.Version = rawVersion
+	}
+
 	if rememberLast {
 		s.rememberLastMap(resolvedID, norm)
 	}
-	return model.OpenMapResponse{Path: norm, Map: doc}, nil
+	return model.OpenMapResponse{
+		Path:                norm,
+		Map:                 doc,
+		MigratedFromVersion: migratedFrom,
+		IsLegacyExtension:   model.IsLegacyMapSuffix(norm),
+		Compatibility:       &compat,
+	}, nil
 }
 
-// SaveMap writes a mind map atomically to its .ymind.json file inside the vault.
+// SaveMap writes a mind map atomically to its .ymind (or legacy .ymind.json) file inside the vault.
+// It refuses to overwrite a file on disk that was saved by a newer incompatible YourMind version.
 func (s *Service) SaveMap(vaultID, relPath string, doc model.MindMap) (model.MindMap, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -644,7 +707,7 @@ func (s *Service) SaveMap(vaultID, relPath string, doc model.MindMap) (model.Min
 		return model.MindMap{}, errors.New("map path cannot be empty")
 	}
 	if !hasMapSuffix(norm) {
-		return model.MindMap{}, errors.New("map path must end with " + model.MapFileSuffix)
+		return model.MindMap{}, errors.New("map path must end with " + model.MapFileSuffix + " or " + model.LegacyMapFileSuffix)
 	}
 	if err := checkNoSymlinksInRoot(r, norm); err != nil {
 		return model.MindMap{}, err
@@ -668,6 +731,8 @@ func (s *Service) SaveMap(vaultID, relPath string, doc model.MindMap) (model.Min
 		}
 	}
 
+	appVer := s.currentAppVersion()
+
 	if fi, serr := r.Lstat(filepath.FromSlash(norm)); serr == nil {
 		if fi.Mode()&os.ModeSymlink != 0 {
 			return model.MindMap{}, errors.New("refusing to write through symbolic link")
@@ -675,11 +740,31 @@ func (s *Service) SaveMap(vaultID, relPath string, doc model.MindMap) (model.Min
 		if fi.IsDir() {
 			return model.MindMap{}, errors.New("cannot save map over a directory")
 		}
+		// Guard against clobbering a file saved by a newer version of YourMind.
+		if existingRaw, rerr := readFileLimited(r, norm, maxMapFileBytes); rerr == nil {
+			var hdr mapHeader
+			if json.Unmarshal(existingRaw, &hdr) == nil {
+				diskCompat := CheckMapCompatibility(hdr.Version, hdr.AppVersion, hdr.MinAppVersion, appVer)
+				if IsWriteBlocked(diskCompat) {
+					return model.MindMap{}, errors.New(diskCompat.Reason)
+				}
+			}
+		}
 	} else if !errors.Is(serr, os.ErrNotExist) {
 		return model.MindMap{}, fmt.Errorf("inspect map path: %w", serr)
 	}
 
+	// Also guard against saving a payload claiming a newer schema/app version.
+	payloadCompat := CheckMapCompatibility(doc.Version, doc.AppVersion, doc.MinAppVersion, appVer)
+	if IsWriteBlocked(payloadCompat) {
+		return model.MindMap{}, errors.New(payloadCompat.Reason)
+	}
+
 	now := time.Now().UTC().Format(time.RFC3339)
+	doc.Version = model.CurrentSchemaVersion
+	if appVer != "" {
+		doc.AppVersion = appVer
+	}
 	if doc.ID == "" {
 		doc.ID = "map_" + shortID()
 	}
@@ -701,7 +786,7 @@ func (s *Service) SaveMap(vaultID, relPath string, doc model.MindMap) (model.Min
 }
 
 // RenameEntry renames a folder or mind map file within its current parent folder.
-// For map files, the .ymind.json suffix is automatically preserved and the internal Title updated.
+// For map files, the .ymind (or legacy .ymind.json) suffix is preserved and the internal Title updated.
 func (s *Service) RenameEntry(vaultID, relPath, newName string) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -745,9 +830,13 @@ func (s *Service) RenameEntry(vaultID, relPath, newName string) (string, error) 
 		displayName = cleanName
 	} else {
 		trimmed := strings.TrimSpace(newName)
+		existingSuffix := model.MapSuffixOf(normOld)
+		if existingSuffix == "" {
+			existingSuffix = model.MapFileSuffix
+		}
 		if hasMapSuffix(trimmed) {
 			rawStem := stripAllMapSuffixes(trimmed)
-			rawSuffix := trimmed[len(trimmed)-len(model.MapFileSuffix):]
+			rawSuffix := model.MapSuffixOf(trimmed)
 			cleanStem, err := sanitiseSegment(rawStem)
 			if err != nil {
 				return "", err
@@ -771,7 +860,7 @@ func (s *Service) RenameEntry(vaultID, relPath, newName string) (string, error) 
 					return "", err
 				}
 			}
-			targetName = cleanStem + model.MapFileSuffix
+			targetName = cleanStem + existingSuffix
 			displayName = cleanStem
 		}
 	}
@@ -805,15 +894,25 @@ func (s *Service) RenameEntry(vaultID, relPath, newName string) (string, error) 
 		return "", fmt.Errorf("rename entry: %w", err)
 	}
 
-	// Keep the embedded map title in sync when renaming a map file.
+	// Keep the embedded map title in sync when renaming a compatible map file.
 	if !oldInfo.IsDir() && hasMapSuffix(normNew) {
 		if raw, rerr := readFileLimited(r, normNew, maxMapFileBytes); rerr == nil {
 			var doc model.MindMap
 			if json.Unmarshal(raw, &doc) == nil {
-				doc.Title = stripMapSuffix(targetName)
-				doc.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
-				if normalised, nerr := normaliseMindMap(doc, doc.Title, false); nerr == nil {
-					_ = writeMapAtomicInRoot(r, normNew, normalised)
+				appVer := s.currentAppVersion()
+				compat := CheckMapCompatibility(doc.Version, doc.AppVersion, doc.MinAppVersion, appVer)
+				if !IsWriteBlocked(compat) {
+					doc.Title = stripMapSuffix(targetName)
+					doc.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+					if doc.Version < model.CurrentSchemaVersion {
+						doc, _ = MigrateMindMap(doc)
+					}
+					if appVer != "" {
+						doc.AppVersion = appVer
+					}
+					if normalised, nerr := normaliseMindMap(doc, doc.Title, false); nerr == nil {
+						_ = writeMapAtomicInRoot(r, normNew, normalised)
+					}
 				}
 			}
 		}
@@ -935,6 +1034,9 @@ func (s *Service) DuplicateMap(vaultID, sourceRel string) (model.OpenMapResponse
 	if err != nil {
 		return model.OpenMapResponse{}, err
 	}
+	if loaded.Compatibility != nil && IsWriteBlocked(*loaded.Compatibility) {
+		return model.OpenMapResponse{}, errors.New(loaded.Compatibility.Reason)
+	}
 	parent := path.Dir(loaded.Path)
 	if parent == "." {
 		parent = ""
@@ -949,6 +1051,65 @@ func (s *Service) DuplicateMap(vaultID, sourceRel string) (model.OpenMapResponse
 	copyDoc.Title = copyTitle
 	copyDoc.CreatedAt = time.Now().UTC().Format(time.RFC3339)
 	return s.createMapLocked(vaultID, parent, copyTitle, &copyDoc)
+}
+
+// MigrateVaultMaps converts legacy .ymind.json files to .ymind and upgrades older schema
+// versions inside a registered vault, updating last-opened map paths cleanly.
+func (s *Service) MigrateVaultMaps(vaultID string) (model.VaultMigrationResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	resolvedID, rootPath, err := s.resolveVault(vaultID)
+	if err != nil {
+		return model.VaultMigrationResult{}, err
+	}
+	res, renames, err := MigrateDirectoryMaps(rootPath, s.currentAppVersion())
+	if err != nil {
+		return res, err
+	}
+	if len(renames) > 0 {
+		_ = s.store.Update(func(cfg *model.AppConfig) error {
+			if prev, ok := cfg.LastMapByVault[resolvedID]; ok {
+				if next, renamed := renames[prev]; renamed {
+					cfg.LastMapByVault[resolvedID] = next
+				}
+			}
+			return nil
+		})
+	}
+	return res, nil
+}
+
+// MigrateVaultAtPath converts legacy .ymind.json files and old schemas inside any local
+// vault directory (such as a discovered Obsidian vault) and updates LastMapByVault if registered.
+func (s *Service) MigrateVaultAtPath(rawVaultPath string) (model.VaultMigrationResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	cleaned, err := normaliseLocalDir(rawVaultPath)
+	if err != nil {
+		return model.VaultMigrationResult{}, err
+	}
+	canon := canonicaliseExistingDir(cleaned)
+	res, renames, err := MigrateDirectoryMaps(canon, s.currentAppVersion())
+	if err != nil {
+		return res, err
+	}
+	if len(renames) > 0 {
+		_ = s.store.Update(func(cfg *model.AppConfig) error {
+			for _, v := range cfg.Vaults {
+				if canonicaliseExistingDir(v.Path) == canon {
+					if prev, ok := cfg.LastMapByVault[v.ID]; ok {
+						if next, renamed := renames[prev]; renamed {
+							cfg.LastMapByVault[v.ID] = next
+						}
+					}
+				}
+			}
+			return nil
+		})
+	}
+	return res, nil
 }
 
 // DeleteEntry removes a file or folder (recursively) inside the vault.
@@ -2470,21 +2631,15 @@ func isWindowsReservedName(name string) bool {
 }
 
 func hasMapSuffix(name string) bool {
-	return strings.HasSuffix(strings.ToLower(name), model.MapFileSuffix)
+	return model.HasMapSuffix(name)
 }
 
 func stripMapSuffix(name string) string {
-	if hasMapSuffix(name) {
-		return name[:len(name)-len(model.MapFileSuffix)]
-	}
-	return name
+	return model.StripMapSuffix(name)
 }
 
 func stripAllMapSuffixes(name string) string {
-	for hasMapSuffix(name) {
-		name = name[:len(name)-len(model.MapFileSuffix)]
-	}
-	return name
+	return model.StripAllMapSuffixes(name)
 }
 
 func dirExists(p string) bool {

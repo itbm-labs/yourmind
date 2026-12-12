@@ -11,15 +11,17 @@ import (
 	"time"
 
 	"github.com/itbm-labs/yourmind/internal/model"
+	"github.com/itbm-labs/yourmind/internal/obsidian"
 	"github.com/itbm-labs/yourmind/internal/update"
 	"github.com/itbm-labs/yourmind/internal/vault"
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
-// App exposes local vault, mind map, and self-update operations to the Wails v3 desktop frontend.
+// App exposes local vault, mind map, Obsidian integration, and self-update operations to the Wails v3 desktop frontend.
 type App struct {
 	svc        *vault.Service
 	updater    *update.Manager
+	obsidian   *obsidian.Service
 	openURLFn  func(string) error
 	openFileFn func(string) error
 	revealFn   func(string) error
@@ -33,6 +35,11 @@ func NewApp(svc *vault.Service) *App {
 // SetUpdater attaches the self-update manager to the App service.
 func (a *App) SetUpdater(mgr *update.Manager) {
 	a.updater = mgr
+}
+
+// SetObsidian attaches the Obsidian integration service to the App service.
+func (a *App) SetObsidian(obs *obsidian.Service) {
+	a.obsidian = obs
 }
 
 // GetState returns registered vaults, active vault, last map path, and UI preferences.
@@ -330,4 +337,60 @@ func (a *App) DuplicateMap(vaultID, sourceRel string) (model.OpenMapResponse, er
 // DeleteEntry deletes a file or folder inside the vault.
 func (a *App) DeleteEntry(vaultID, relPath string) error {
 	return a.svc.DeleteEntry(vaultID, relPath)
+}
+
+// MigrateVaultMaps converts legacy .ymind.json files to .ymind and upgrades older schema
+// versions inside the specified registered vault.
+func (a *App) MigrateVaultMaps(vaultID string) (model.VaultMigrationResult, error) {
+	return a.svc.MigrateVaultMaps(vaultID)
+}
+
+// DismissObsidianPrompt suppresses the inline Obsidian plugin install/upgrade prompt for a vault.
+func (a *App) DismissObsidianPrompt(vaultPath string) error {
+	return a.svc.DismissObsidianPrompt(vaultPath)
+}
+
+// GetObsidianStatus discovers local Obsidian vaults and reports YourMind plugin install/upgrade status.
+func (a *App) GetObsidianStatus() model.ObsidianStatus {
+	if a.obsidian == nil {
+		return model.ObsidianStatus{
+			BundledVersion: a.svc.GetState().AppVersion,
+			Vaults:         []model.ObsidianVaultInfo{},
+		}
+	}
+	return a.obsidian.GetStatus()
+}
+
+// InstallObsidianPlugin copies the portable YourMind Obsidian plugin files into a vault's
+// .obsidian/plugins/yourmind/ directory and optionally enables it in community-plugins.json.
+func (a *App) InstallObsidianPlugin(vaultPath string, enableInObsidian bool) (model.ObsidianVaultInfo, error) {
+	if a.obsidian == nil {
+		return model.ObsidianVaultInfo{}, errors.New("Obsidian integration service is not initialised")
+	}
+	return a.obsidian.InstallOrUpgrade(vaultPath, enableInObsidian)
+}
+
+// UninstallObsidianPlugin removes the YourMind plugin from an Obsidian vault without deleting maps.
+func (a *App) UninstallObsidianPlugin(vaultPath string) (model.ObsidianVaultInfo, error) {
+	if a.obsidian == nil {
+		return model.ObsidianVaultInfo{}, errors.New("Obsidian integration service is not initialised")
+	}
+	return a.obsidian.Uninstall(vaultPath)
+}
+
+// UpgradeAllObsidianPlugins upgrades every Obsidian vault that has an older YourMind plugin installed.
+func (a *App) UpgradeAllObsidianPlugins() (model.ObsidianStatus, error) {
+	if a.obsidian == nil {
+		return model.ObsidianStatus{}, errors.New("Obsidian integration service is not initialised")
+	}
+	return a.obsidian.UpgradeAll()
+}
+
+// MigrateObsidianVaultMaps converts legacy .ymind.json files to .ymind and upgrades schema versions
+// inside an Obsidian vault directory.
+func (a *App) MigrateObsidianVaultMaps(vaultPath string) (model.VaultMigrationResult, error) {
+	if a.obsidian == nil {
+		return model.VaultMigrationResult{}, errors.New("Obsidian integration service is not initialised")
+	}
+	return a.obsidian.MigrateVaultMaps(vaultPath)
 }

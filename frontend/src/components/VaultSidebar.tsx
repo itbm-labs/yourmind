@@ -62,6 +62,7 @@ interface VaultSidebarProps {
   onToggleNodeCollapse: (id: string) => void;
   onOutlineNodeContextMenu?: (e: React.MouseEvent, instanceId: string) => void;
   onOpenNodeDetails?: (instanceId: string, section?: NodeDetailSection) => void;
+  topBanner?: React.ReactNode;
 }
 
 const YOURMIND_DRAG_MIME = 'application/x-yourmind-entry';
@@ -122,6 +123,7 @@ export const VaultSidebar: React.FC<VaultSidebarProps> = ({
   onToggleNodeCollapse,
   onOutlineNodeContextMenu,
   onOpenNodeDetails,
+  topBanner,
 }) => {
   const [vaultDropdownOpen, setVaultDropdownOpen] = useState(false);
   const [filterQuery, setFilterQuery] = useState('');
@@ -849,7 +851,7 @@ export const VaultSidebar: React.FC<VaultSidebarProps> = ({
                 <button
                   id="btn-import-map"
                   className="icon-btn"
-                  title="Import .ymind.json or Markdown (.md) into folder"
+                  title="Import .ymind, .ymind.json, or Markdown (.md) into folder"
                   disabled={!activeVault}
                   onClick={() => importInputRef.current?.click()}
                 >
@@ -858,7 +860,7 @@ export const VaultSidebar: React.FC<VaultSidebarProps> = ({
                 <input
                   ref={importInputRef}
                   type="file"
-                  accept=".json,.ymind.json,.md,.markdown"
+                  accept=".ymind,.json,.ymind.json,.md,.markdown"
                   style={{ display: 'none' }}
                   onChange={(e) => {
                     const file = e.target.files?.[0];
@@ -913,6 +915,8 @@ export const VaultSidebar: React.FC<VaultSidebarProps> = ({
               </div>
             )}
           </div>
+
+          {topBanner}
 
           {/* Folder Tree */}
           <div
