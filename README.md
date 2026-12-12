@@ -8,6 +8,10 @@ Built as a native desktop application with a **Go** vault backend, **Wails v3** 
 
 ## Screenshots
 
+| Node Details — Markdown, Links & Local Attachments | Cross-Node Connections & Live Linked Copies |
+| :---: | :---: |
+| ![YourMind — Node Details Drawer with Markdown, Links & Attachments](docs/screenshots/node-details.png) | ![YourMind — Cross-Node Ghost Connections & Live Linked Nodes](docs/screenshots/cross-node-connections.png) |
+
 | Dark Mode — Right Tree & Map Inspector | Live Outline & Org Chart Layout |
 | :---: | :---: |
 | ![YourMind — Dark Mode Right Tree & Inspector](docs/screenshots/mindmap-dark.png) | ![YourMind — Live Outline & Org Chart](docs/screenshots/outline-orgchart.png) |
@@ -27,7 +31,14 @@ Built as a native desktop application with a **Go** vault backend, **Wails v3** 
   - `← ↑ ↓ →` — layout-aware spatial navigation across branches
   - `Alt + ↑ / ↓` — reorder siblings · `Alt + → / ←` — indent / outdent
   - `Space` — collapse / expand branch · `F2` or start typing — edit node
-  - `Ctrl/Cmd + .` — Focus branch · `Ctrl/Cmd + K` — Command palette · `Ctrl/Cmd + Shift + O` — Outline view
+  - `Ctrl/Cmd + Return` — open Node Details (Markdown notes, links & attachments)
+  - `Ctrl/Cmd + Shift + L` — connect any two nodes · `Ctrl/Cmd + C / X / V` — copy, cut & paste · `Ctrl/Cmd + Shift + V` — paste as live linked copy
+  - `Ctrl/Cmd + F` — search labels, notes, links & files · `Ctrl/Cmd + .` — Focus branch · `Ctrl/Cmd + K` — Command palette · `Ctrl/Cmd + Shift + O` — Outline view
+- **Rich node details — without canvas clutter**: Attach **Markdown notes** (with safe Edit/Preview rendering, formatting toolbar, interactive task checklists, tables, and fenced code blocks with one-click copy), validated **external links**, and **local file attachments** (via native picker, drag-and-drop, or clipboard image paste). Plain nodes remain untouched; nodes with details display subtle clickable icons on the canvas and Outline view. Attachments copy locally into your vault's `.yourmind/attachments/` folder with inline image thumbnails, a preview lightbox, and full-text search.
+- **Clutter-free cross-node connections**: Draw labelled directional or undirected relationships between any two nodes across branches without turning your hierarchy into spaghetti. Choose from **four per-map visual styles** — *Ghost arcs* (faint at rest, glowing on focus), *Spotlight* (zero idle lines until hovered/selected), *Corridor* (orthogonal outer rails), and *Portal chips* (clickable partner jump badges) — with click-and-type inline labelling, smooth curve bending, and a dedicated Link Inspector.
+- **Live linked duplicates (symlink branches)**: Paste any branch as a live-synchronised link (`Ctrl/Cmd + Shift + V`) so edits to text, details, styling, or child nodes update every copy in real time — with independent per-copy expand/collapse state, clickable peer-jump badges, dashed visual indicators, and automatic cycle protection.
+- **Right-click context menus & Markdown clipboard**: Full canvas, node, and Outline context menus plus native clipboard sync that pastes indented Markdown lists directly into your tree.
+- **Built-in verified self-updater**: Native Wails v3 desktop update checker with SHA-256 checksum verification against GitHub Releases and safe flush-before-restart updates.
 - **Six layouts & styling**: Mind map (both sides), Right tree, Left tree, Org chart (down), Org chart (up), and Radial — with Curved, Elbow, and Straight connectors, 6 curated Light/Dark colour themes plus custom 8-colour palettes, and Dots / Grid / Plain canvas backgrounds.
 - **Local export**: PNG (`1×` / `2×` / `3×`, light/dark/transparent), SVG vector, Markdown (`.md`), and `.ymind.json`.
 
