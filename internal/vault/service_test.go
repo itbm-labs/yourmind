@@ -1561,7 +1561,7 @@ func TestRelationshipsAndStyleNormalisation(t *testing.T) {
 		t.Fatalf("AddVault: %v", err)
 	}
 
-	created, err := svc.CreateMap(v.ID, "", "Architecture", nil)
+	created, err := svc.CreateMap(v.ID, "", "ProjectPlan", nil)
 	if err != nil {
 		t.Fatalf("CreateMap: %v", err)
 	}
@@ -1569,18 +1569,18 @@ func TestRelationshipsAndStyleNormalisation(t *testing.T) {
 		t.Fatalf("expected default RelationshipStyle=ghost, got %q", created.Map.Settings.RelationshipStyle)
 	}
 
-	// Build Integrations -> terraform & Language SDK -> golang
+	// Build Branch A -> Alpha & Group B -> Beta
 	created.Map.Root.Children = []*model.Node{
 		{
-			ID:   "n_integrations",
-			Text: "Integrations",
+			ID:   "n_branch",
+			Text: "Branch A",
 			Children: []*model.Node{
-				{ID: "n_terraform", Text: "terraform"},
+				{ID: "n_alpha", Text: "Alpha"},
 				{
-					ID:   "n_langsdk",
-					Text: "Language SDK",
+					ID:   "n_group",
+					Text: "Group B",
 					Children: []*model.Node{
-						{ID: "n_golang", Text: "golang"},
+						{ID: "n_beta", Text: "Beta"},
 					},
 				},
 			},
@@ -1603,9 +1603,9 @@ func TestRelationshipsAndStyleNormalisation(t *testing.T) {
 	created.Map.Relationships = []model.NodeRelationship{
 		{
 			ID:          "rel_1",
-			FromID:      "n_terraform",
-			ToID:        "n_golang",
-			Label:       "  uses\x07 SDK  ",
+			FromID:      "n_alpha",
+			ToID:        "n_beta",
+			Label:       "  depends\x07 on  ",
 			Direction:   "forward",
 			Color:       "#f472b6",
 			CurveOffset: 42.26,
@@ -1613,9 +1613,9 @@ func TestRelationshipsAndStyleNormalisation(t *testing.T) {
 		// Duplicate ID + invalid colour + invalid direction + out-of-range curve offset
 		{
 			ID:          "rel_1",
-			FromID:      "n_golang",
-			ToID:        "n_terraform",
-			Label:       "powers",
+			FromID:      "n_beta",
+			ToID:        "n_alpha",
+			Label:       "informs",
 			Direction:   "sideways",
 			Color:       "javascript:alert(1)",
 			CurveOffset: 9999,
@@ -1623,14 +1623,14 @@ func TestRelationshipsAndStyleNormalisation(t *testing.T) {
 		// Self-loop should be stripped
 		{
 			ID:     "rel_self",
-			FromID: "n_golang",
-			ToID:   "n_golang",
+			FromID: "n_beta",
+			ToID:   "n_beta",
 			Label:  "self",
 		},
 		// Dangling target node should be stripped
 		{
 			ID:     "rel_missing",
-			FromID: "n_terraform",
+			FromID: "n_alpha",
 			ToID:   "n_does_not_exist",
 			Label:  "dangling",
 		},
@@ -1652,7 +1652,7 @@ func TestRelationshipsAndStyleNormalisation(t *testing.T) {
 	}
 
 	r0 := reloaded.Map.Relationships[0]
-	if r0.ID != "rel_1" || r0.FromID != "n_terraform" || r0.ToID != "n_golang" || r0.Label != "uses SDK" || r0.Direction != "forward" || r0.Color != "#f472b6" || r0.CurveOffset != 42.3 {
+	if r0.ID != "rel_1" || r0.FromID != "n_alpha" || r0.ToID != "n_beta" || r0.Label != "depends on" || r0.Direction != "forward" || r0.Color != "#f472b6" || r0.CurveOffset != 42.3 {
 		t.Fatalf("unexpected first relationship: %+v", r0)
 	}
 
