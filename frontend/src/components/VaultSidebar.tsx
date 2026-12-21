@@ -94,6 +94,12 @@ function collectFolderPaths(entries: TreeEntry[]): string[] {
   return paths;
 }
 
+/** Every prefix of a path: `a/b/c` gives `a`, `a/b`, and `a/b/c`. */
+function folderChain(path: string): string[] {
+  const parts = path.split('/').filter(Boolean);
+  return parts.map((_, i) => parts.slice(0, i + 1).join('/'));
+}
+
 export const VaultSidebar: React.FC<VaultSidebarProps> = ({
   tab,
   onTabChange,
@@ -143,47 +149,17 @@ export const VaultSidebar: React.FC<VaultSidebarProps> = ({
   const createSubmittedRef = useRef(false);
   const renameSubmittedRef = useRef(false);
 
-  // Reset folder expansion and inline state whenever the active vault changes
-  const activeVaultId = activeVault?.id ?? '';
+  // Open every folder when the tree first loads, and always show the active map. App gives
+  // each vault its own instance of this component, so this state starts fresh per vault.
   const hasAutoExpandedRef = useRef(false);
-  const lastAutoExpandedVaultRef = useRef<string | null>(null);
-
   useEffect(() => {
-    hasAutoExpandedRef.current = false;
-    lastAutoExpandedVaultRef.current = null;
-    setExpandedFolders(new Set());
-    setCreating(null);
-    setRenaming(null);
-    setOpenMenuPath(null);
-    setFilterQuery('');
-  }, [activeVaultId]);
-
-  // Auto-expand folders on initial load for each vault and ensure ancestors of activeMapPath are open
-  useEffect(() => {
-    if (!activeVaultId) return;
-    setExpandedFolders((prev) => {
-      const next = new Set(prev);
-      if (
-        (!hasAutoExpandedRef.current || lastAutoExpandedVaultRef.current !== activeVaultId) &&
-        tree.length > 0
-      ) {
-        hasAutoExpandedRef.current = true;
-        lastAutoExpandedVaultRef.current = activeVaultId;
-        for (const fp of collectFolderPaths(tree)) {
-          next.add(fp);
-        }
-      }
-      if (activeMapPath) {
-        const parts = activeMapPath.split('/');
-        let acc = '';
-        for (let i = 0; i < parts.length - 1; i++) {
-          acc = acc ? `${acc}/${parts[i]}` : parts[i];
-          next.add(acc);
-        }
-      }
-      return next;
-    });
-  }, [activeVaultId, tree, activeMapPath]);
+    const toOpen = activeMapPath ? folderChain(activeMapPath).slice(0, -1) : [];
+    if (!hasAutoExpandedRef.current && tree.length > 0) {
+      hasAutoExpandedRef.current = true;
+      toOpen.push(...collectFolderPaths(tree));
+    }
+    if (toOpen.length > 0) setExpandedFolders((prev) => new Set([...prev, ...toOpen]));
+  }, [tree, activeMapPath]);
 
   useEffect(() => {
     const closeMenus = (e: MouseEvent) => {
@@ -236,17 +212,7 @@ export const VaultSidebar: React.FC<VaultSidebarProps> = ({
     } else {
       const createdPath = await onCreateFolder(parentRel, name);
       if (createdPath) {
-        setExpandedFolders((prev) => {
-          const next = new Set(prev);
-          const parts = createdPath.split('/');
-          let acc = '';
-          for (const part of parts) {
-            if (!part) continue;
-            acc = acc ? `${acc}/${part}` : part;
-            next.add(acc);
-          }
-          return next;
-        });
+        setExpandedFolders((prev) => new Set([...prev, ...folderChain(createdPath)]));
       }
     }
   };
@@ -308,6 +274,16 @@ export const VaultSidebar: React.FC<VaultSidebarProps> = ({
       const isRenaming = renaming?.path === entry.path;
       const isDragOver = entry.isDir && dragOverFolder === entry.path;
       const isMenuOpen = openMenuPath === entry.path;
+      const moveTargets = isMenuOpen
+        ? allFolders
+            .filter(
+              (f) =>
+                f !== entry.path &&
+                !f.startsWith(`${entry.path}/`) &&
+                entry.path !== `${f}/${entry.fileName}`,
+            )
+            .slice(0, 5)
+        : [];
 
       return (
         <React.Fragment key={entry.path}>
@@ -527,23 +503,10 @@ export const VaultSidebar: React.FC<VaultSidebarProps> = ({
                         </button>
                       )}
 
-                      {allFolders.filter(
-                        (f) =>
-                          f !== entry.path &&
-                          !f.startsWith(entry.path + '/') &&
-                          entry.path !== `${f}/${entry.fileName}`,
-                      ).length > 0 && (
+                      {moveTargets.length > 0 && (
                         <>
                           <div className="dropdown-sep" />
-                          {allFolders
-                            .filter(
-                              (f) =>
-                                f !== entry.path &&
-                                !f.startsWith(entry.path + '/') &&
-                                entry.path !== `${f}/${entry.fileName}`,
-                            )
-                            .slice(0, 5)
-                            .map((folderTarget) => (
+                          {moveTargets.map((folderTarget) => (
                               <button
                                 key={folderTarget}
                                 className="dropdown-item"

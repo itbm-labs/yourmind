@@ -16,6 +16,11 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
+var (
+	errUpdaterUnavailable = errors.New("self-updater is not initialised")
+	errRuntimeNotReady    = errors.New("desktop runtime is not ready")
+)
+
 // App exposes local vault, mind map, and self-update operations to the Wails v3 desktop frontend.
 type App struct {
 	svc        *vault.Service
@@ -59,7 +64,7 @@ func (a *App) GetUpdateStatus() model.UpdateStatus {
 // CheckForUpdates checks GitHub Releases for a newer version of YourMind.
 func (a *App) CheckForUpdates(manual bool) (model.UpdateStatus, error) {
 	if a.updater == nil {
-		return a.GetUpdateStatus(), errors.New("self-updater is not initialised")
+		return a.GetUpdateStatus(), errUpdaterUnavailable
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -69,7 +74,7 @@ func (a *App) CheckForUpdates(manual bool) (model.UpdateStatus, error) {
 // DownloadUpdate downloads, verifies, and stages the pending update archive for swap.
 func (a *App) DownloadUpdate() (model.UpdateStatus, error) {
 	if a.updater == nil {
-		return a.GetUpdateStatus(), errors.New("self-updater is not initialised")
+		return a.GetUpdateStatus(), errUpdaterUnavailable
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
@@ -79,7 +84,7 @@ func (a *App) DownloadUpdate() (model.UpdateStatus, error) {
 // RestartToApplyUpdate spawns the Wails v3 swap helper and restarts YourMind into the new version.
 func (a *App) RestartToApplyUpdate() error {
 	if a.updater == nil {
-		return errors.New("self-updater is not initialised")
+		return errUpdaterUnavailable
 	}
 	return a.updater.RestartToApply(context.Background())
 }
@@ -87,7 +92,7 @@ func (a *App) RestartToApplyUpdate() error {
 // SkipUpdateVersion records a release version to ignore during automatic background checks.
 func (a *App) SkipUpdateVersion(ver string) error {
 	if a.updater == nil {
-		return errors.New("self-updater is not initialised")
+		return errUpdaterUnavailable
 	}
 	return a.updater.SkipVersion(ver)
 }
@@ -95,7 +100,7 @@ func (a *App) SkipUpdateVersion(ver string) error {
 // SetAutoCheckUpdates persists whether YourMind silently checks for updates on startup.
 func (a *App) SetAutoCheckUpdates(enabled bool) error {
 	if a.updater == nil {
-		return errors.New("self-updater is not initialised")
+		return errUpdaterUnavailable
 	}
 	return a.updater.SetAutoCheck(enabled)
 }
@@ -103,7 +108,7 @@ func (a *App) SetAutoCheckUpdates(enabled bool) error {
 // OpenReleaseURL opens a verified YourMind GitHub release page in the user's browser.
 func (a *App) OpenReleaseURL(rawURL string) error {
 	if a.updater == nil {
-		return errors.New("self-updater is not initialised")
+		return errUpdaterUnavailable
 	}
 	return a.updater.OpenReleaseURL(rawURL)
 }
@@ -119,7 +124,7 @@ func (a *App) OpenExternalURL(rawURL string) error {
 	}
 	wailsApp := application.Get()
 	if wailsApp == nil {
-		return errors.New("desktop runtime is not ready")
+		return errRuntimeNotReady
 	}
 	return wailsApp.Browser.OpenURL(clean)
 }
@@ -128,7 +133,7 @@ func (a *App) OpenExternalURL(rawURL string) error {
 func (a *App) PickVaultFolder(title string) (string, error) {
 	wailsApp := application.Get()
 	if wailsApp == nil {
-		return "", errors.New("desktop runtime is not ready")
+		return "", errRuntimeNotReady
 	}
 	if title == "" {
 		title = "Choose a folder to open as a YourMind vault"
@@ -144,8 +149,7 @@ func (a *App) PickVaultFolder(title string) (string, error) {
 	}
 	selected, err := dialog.PromptForSingleSelection()
 	if err != nil {
-		// Cancelling the native Common Item Dialog on Windows returns "cancelled by user".
-		if strings.EqualFold(err.Error(), "cancelled by user") {
+		if isDialogCancelled(err) {
 			return "", nil
 		}
 		return "", fmt.Errorf("open directory dialog: %w", err)
@@ -158,7 +162,7 @@ func (a *App) PickVaultFolder(title string) (string, error) {
 func (a *App) PickAndAttachFiles(vaultID string) ([]model.NodeAttachment, error) {
 	wailsApp := application.Get()
 	if wailsApp == nil {
-		return nil, errors.New("desktop runtime is not ready")
+		return nil, errRuntimeNotReady
 	}
 	dialog := wailsApp.Dialog.OpenFile().
 		SetTitle("Attach files to node").
@@ -170,24 +174,12 @@ func (a *App) PickAndAttachFiles(vaultID string) ([]model.NodeAttachment, error)
 	}
 	selected, err := dialog.PromptForMultipleSelection()
 	if err != nil {
-		if strings.EqualFold(err.Error(), "cancelled by user") {
+		if isDialogCancelled(err) {
 			return []model.NodeAttachment{}, nil
 		}
 		return nil, fmt.Errorf("open file dialog: %w", err)
 	}
-	if len(selected) == 0 {
-		return []model.NodeAttachment{}, nil
-	}
-
-	attached := make([]model.NodeAttachment, 0, len(selected))
-	for _, srcPath := range selected {
-		item, addErr := a.svc.AddAttachmentFromPath(vaultID, srcPath)
-		if addErr != nil {
-			return attached, addErr
-		}
-		attached = append(attached, item)
-	}
-	return attached, nil
+	return a.svc.AddAttachmentsFromPaths(vaultID, selected)
 }
 
 // AttachFileBytes stores a base64-encoded file payload (e.g. drag-and-drop or clipboard image)
@@ -217,7 +209,7 @@ func (a *App) OpenAttachment(vaultID, relPath string) error {
 	}
 	wailsApp := application.Get()
 	if wailsApp == nil {
-		return errors.New("desktop runtime is not ready")
+		return errRuntimeNotReady
 	}
 	return wailsApp.Browser.OpenFile(absPath)
 }
@@ -233,38 +225,58 @@ func (a *App) RevealAttachment(vaultID, relPath string) error {
 	}
 	switch runtime.GOOS {
 	case "darwin":
-		cmd := exec.Command("open", "-R", "--", absPath)
-		if err := cmd.Start(); err != nil {
-			return fmt.Errorf("reveal attachment: %w", err)
-		}
-		go func() { _ = cmd.Wait() }()
-		return nil
+		return startDetached("open", "-R", "--", absPath)
 	case "windows":
-		cmd := exec.Command("explorer.exe", "/select,"+absPath)
-		if err := cmd.Start(); err != nil {
-			return fmt.Errorf("reveal attachment: %w", err)
-		}
-		go func() { _ = cmd.Wait() }()
-		return nil
+		return startDetached("explorer.exe", "/select,"+absPath)
 	default:
 		wailsApp := application.Get()
 		if wailsApp == nil {
-			return errors.New("desktop runtime is not ready")
+			return errRuntimeNotReady
 		}
 		return wailsApp.Browser.OpenFile(filepath.Dir(absPath))
 	}
 }
 
-func isBlockedExecutableExt(absPath string) bool {
-	switch strings.ToLower(filepath.Ext(absPath)) {
-	case ".exe", ".bat", ".cmd", ".com", ".msi", ".scr", ".pif", ".cpl",
-		".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh", ".ps1", ".hta", ".reg",
-		".command", ".action", ".workflow", ".app", ".pkg", ".dmg",
-		".lnk", ".url", ".desktop", ".sh", ".csh", ".zsh", ".fish", ".ksh", ".jar":
-		return true
-	default:
-		return false
+// startDetached starts a file manager command and does not wait for it to finish.
+func startDetached(name string, args ...string) error {
+	cmd := exec.Command(name, args...)
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("reveal attachment: %w", err)
 	}
+	go func() { _ = cmd.Wait() }()
+	return nil
+}
+
+// isDialogCancelled reports whether the user closed a native Windows file dialog, which Wails
+// returns as an error.
+func isDialogCancelled(err error) bool {
+	return strings.EqualFold(err.Error(), "cancelled by user")
+}
+
+// blockedLaunchExts lists file types that run code, or point to something that does, when opened.
+var blockedLaunchExts = map[string]bool{
+	// Windows
+	".exe": true, ".bat": true, ".cmd": true, ".com": true, ".msi": true, ".msix": true,
+	".msixbundle": true, ".appx": true, ".appxbundle": true, ".appinstaller": true, ".scr": true,
+	".pif": true, ".cpl": true, ".msc": true, ".vbs": true, ".vbe": true, ".js": true, ".jse": true,
+	".wsf": true, ".wsh": true, ".ps1": true, ".psm1": true, ".hta": true, ".chm": true,
+	".reg": true, ".lnk": true, ".url": true, ".scf": true,
+	// macOS
+	".command": true, ".tool": true, ".terminal": true, ".action": true, ".workflow": true,
+	".app": true, ".pkg": true, ".mpkg": true, ".dmg": true, ".scpt": true, ".scptd": true,
+	".applescript": true, ".webloc": true, ".inetloc": true, ".fileloc": true,
+	// Linux
+	".desktop": true, ".appimage": true, ".run": true, ".deb": true, ".rpm": true,
+	// Scripts and runtimes on every platform
+	".sh": true, ".bash": true, ".csh": true, ".zsh": true, ".fish": true, ".ksh": true,
+	".jar": true, ".jnlp": true, ".py": true, ".pyw": true, ".rb": true, ".pl": true,
+}
+
+func isBlockedExecutableExt(absPath string) bool {
+	// Windows ignores trailing dots and spaces, and treats text after a colon as a stream name, so
+	// "run.exe." and "run.exe::$DATA" both open run.exe.
+	name, _, _ := strings.Cut(filepath.Base(absPath), ":")
+	return blockedLaunchExts[strings.ToLower(filepath.Ext(strings.TrimRight(name, ". ")))]
 }
 
 // AddVault registers an existing or new folder on disk as a vault and makes it active.

@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Check, FolderOpen, HardDrive, Trash2, X } from 'lucide-react';
+import { errorMessage } from '../state/errors';
 import type { VaultInfo } from '../types/mindmap';
 import { backend } from '../api/backend';
 
@@ -65,7 +66,7 @@ export const VaultModal: React.FC<VaultModalProps> = ({
       }
     } catch (err) {
       if (!mountedRef.current) return;
-      setError(err instanceof Error ? err.message : 'Folder picker failed');
+      setError(errorMessage(err, 'Folder picker failed'));
     } finally {
       if (mountedRef.current) {
         setPicking(false);
@@ -85,7 +86,7 @@ export const VaultModal: React.FC<VaultModalProps> = ({
       }
     } catch (err) {
       if (!mountedRef.current) return;
-      setError(err instanceof Error ? err.message : 'Failed to switch vault');
+      setError(errorMessage(err, 'Failed to switch vault'));
     } finally {
       if (mountedRef.current) {
         setBusy(false);
@@ -101,7 +102,7 @@ export const VaultModal: React.FC<VaultModalProps> = ({
       await onRemoveVault(vaultId);
     } catch (err) {
       if (!mountedRef.current) return;
-      setError(err instanceof Error ? err.message : 'Failed to remove vault');
+      setError(errorMessage(err, 'Failed to remove vault'));
     } finally {
       if (mountedRef.current) {
         setBusy(false);
@@ -127,7 +128,7 @@ export const VaultModal: React.FC<VaultModalProps> = ({
       }
     } catch (err) {
       if (!mountedRef.current) return;
-      setError(err instanceof Error ? err.message : 'Failed to open vault');
+      setError(errorMessage(err, 'Failed to open vault'));
     } finally {
       if (mountedRef.current) {
         setBusy(false);

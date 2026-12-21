@@ -6,6 +6,7 @@ import type {
   NodeRelationship,
   RelationshipDirection,
 } from '../types/mindmap';
+import { generateDetailId, generateNodeId, generateRelationshipId } from './ids';
 
 const MAX_TREE_DEPTH = 256;
 const MAX_SEARCH_NODES = 25_000;
@@ -28,40 +29,45 @@ function resolveDepthOneSide(child: MindNode, index: number): 'left' | 'right' {
 }
 
 function materialiseDepthOneSides(siblings: MindNode[]): MindNode[] {
-  let changed = false;
-  const next = siblings.map((child, idx) => {
-    if (!child || typeof child !== 'object') return child;
-    if (child.side === 'left' || child.side === 'right') return child;
-    changed = true;
-    return { ...child, side: resolveDepthOneSide(child, idx) };
-  });
-  return changed ? next : [...siblings];
+  return siblings.map((child, idx) =>
+    child.side === 'left' || child.side === 'right'
+      ? child
+      : { ...child, side: resolveDepthOneSide(child, idx) },
+  );
 }
 
-export function generateNodeId(): string {
-  const c = typeof globalThis !== 'undefined' ? globalThis.crypto : undefined;
-  if (c && typeof c.randomUUID === 'function') {
-    return `n_${c.randomUUID()}`;
-  }
-  if (c && typeof c.getRandomValues === 'function') {
-    const bytes = new Uint8Array(16);
-    c.getRandomValues(bytes);
-    return 'n_' + Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-  }
-  return `n_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+/** Indices of the depth-one siblings drawn on the same side as the one at `index`. */
+function sameSideIndices(siblings: MindNode[], index: number): number[] {
+  const side = resolveDepthOneSide(siblings[index], index);
+  return siblings.flatMap((child, i) => (resolveDepthOneSide(child, i) === side ? [i] : []));
 }
 
-export function generateDetailId(prefix: 'lnk' | 'att'): string {
-  const c = typeof globalThis !== 'undefined' ? globalThis.crypto : undefined;
-  if (c && typeof c.randomUUID === 'function') {
-    return `${prefix}_${c.randomUUID().slice(0, 12)}`;
-  }
-  if (c && typeof c.getRandomValues === 'function') {
-    const bytes = new Uint8Array(6);
-    c.getRandomValues(bytes);
-    return `${prefix}_` + Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-  }
-  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+/**
+ * Rebuilds the tree top-down, replacing each node with `visit(node, depth)`.
+ * Untouched branches keep their identity so React and undo history can compare
+ * by reference.
+ */
+function transformTree(
+  root: MindNode,
+  visit: (node: MindNode, depth: number) => MindNode,
+): MindNode {
+  const ancestors = new Set<MindNode>();
+  const walk = (node: MindNode, depth: number): MindNode => {
+    const next = visit(node, depth);
+    const children = safeChildren(next);
+    if (children.length === 0 || depth >= MAX_TREE_DEPTH || ancestors.has(node)) return next;
+
+    ancestors.add(node);
+    let changed = false;
+    const nextChildren = children.map((child) => {
+      const updated = walk(child, depth + 1);
+      if (updated !== child) changed = true;
+      return updated;
+    });
+    ancestors.delete(node);
+    return changed ? { ...next, children: nextChildren } : next;
+  };
+  return walk(root, 0);
 }
 
 function cloneLinks(links?: NodeLink[], freshIds = false): NodeLink[] | undefined {
@@ -83,6 +89,47 @@ function cloneAttachments(
   }));
 }
 
+/** Overwrites the links and attachments on `target` with copies of those on `source`. */
+function copyLinksAndAttachments(target: MindNode, source: MindNode, freshIds = false): void {
+  const links = cloneLinks(source.links, freshIds);
+  if (links) target.links = links;
+  else delete target.links;
+
+  const attachments = cloneAttachments(source.attachments, freshIds);
+  if (attachments) target.attachments = attachments;
+  else delete target.attachments;
+}
+
+function clearDetails(node: MindNode): void {
+  delete node.note;
+  delete node.links;
+  delete node.attachments;
+}
+
+/**
+ * Turns the alias node `alias` into a standalone node that owns the content of
+ * `source`, keeping the alias's own ID, position, and collapsed state.
+ */
+function adoptCanonicalContent(
+  alias: MindNode,
+  source: MindNode,
+  children: MindNode[],
+  freshIds: boolean,
+): MindNode {
+  const out: MindNode = {
+    ...alias,
+    text: source.text,
+    color: alias.color || source.color,
+    shape: alias.shape || source.shape,
+    children,
+  };
+  if (source.note) out.note = source.note;
+  else delete out.note;
+  copyLinksAndAttachments(out, source, freshIds);
+  delete out.linkTo;
+  return out;
+}
+
 export interface NodeDetailsSummary {
   hasNote: boolean;
   linkCount: number;
@@ -91,7 +138,7 @@ export interface NodeDetailsSummary {
   noteSnippet: string;
 }
 
-export function extractMarkdownSnippet(markdown: string | undefined, maxLen = 90): string {
+function extractMarkdownSnippet(markdown: string | undefined, maxLen = 90): string {
   if (!markdown || typeof markdown !== 'string') return '';
   const stripped = markdown
     .replace(/```[\s\S]*?```/g, ' [code] ')
@@ -388,9 +435,7 @@ export function sanitiseLinksInTree(root: MindNode): MindNode {
     if (canReach(target.id, n.id, new Set())) continue;
     n.linkTo = target.id;
     n.text = target.text;
-    delete n.note;
-    delete n.links;
-    delete n.attachments;
+    clearDetails(n);
     n.children = [];
   }
 
@@ -402,31 +447,13 @@ export function sanitiseLinksInTree(root: MindNode): MindNode {
 export function cloneNode(node: MindNode): MindNode {
   const ancestors = new Set<MindNode>();
   const walk = (n: MindNode, depth: number): MindNode => {
-    const links = cloneLinks(n.links);
-    const attachments = cloneAttachments(n.attachments);
-    if (depth >= MAX_TREE_DEPTH || ancestors.has(n)) {
-      const leaf: MindNode = { ...n, children: [] };
-      if (links) leaf.links = links;
-      else delete leaf.links;
-      if (attachments) leaf.attachments = attachments;
-      else delete leaf.attachments;
-      return leaf;
+    const out: MindNode = { ...n, children: [] };
+    copyLinksAndAttachments(out, n);
+    if (depth < MAX_TREE_DEPTH && !ancestors.has(n)) {
+      ancestors.add(n);
+      out.children = safeChildren(n).map((child) => walk(child, depth + 1));
+      ancestors.delete(n);
     }
-    ancestors.add(n);
-    const children: MindNode[] = [];
-    for (const child of safeChildren(n)) {
-      if (!child || typeof child !== 'object') continue;
-      children.push(walk(child, depth + 1));
-    }
-    ancestors.delete(n);
-    const out: MindNode = {
-      ...n,
-      children,
-    };
-    if (links) out.links = links;
-    else delete out.links;
-    if (attachments) out.attachments = attachments;
-    else delete out.attachments;
     return out;
   };
   return walk(node, 0);
@@ -439,76 +466,26 @@ export function cloneNode(node: MindNode): MindNode {
  */
 export function cloneNodeWithFreshIds(node: MindNode, existingRoot?: MindNode): MindNode {
   const idMap = new Map<string, string>();
+  for (const id of buildNodeIndex(node).keys()) {
+    idMap.set(id, generateNodeId());
+  }
   const existingIndex = existingRoot ? buildNodeIndex(existingRoot) : null;
-  const ancestors = new Set<MindNode>();
 
-  const assignIds = (n: MindNode, depth: number) => {
-    if (depth >= MAX_TREE_DEPTH || ancestors.has(n)) return;
-    ancestors.add(n);
-    if (n.id && !idMap.has(n.id)) {
-      idMap.set(n.id, generateNodeId());
+  const refresh = (n: MindNode): void => {
+    n.id = idMap.get(n.id) ?? generateNodeId();
+    if (n.linkTo) {
+      const remapped = idMap.get(n.linkTo);
+      if (remapped) n.linkTo = remapped;
+      else if (existingIndex && !existingIndex.has(n.linkTo)) delete n.linkTo;
     }
-    for (const child of safeChildren(n)) {
-      if (child && typeof child === 'object') assignIds(child, depth + 1);
-    }
-    ancestors.delete(n);
+    if (n.linkTo) clearDetails(n);
+    else copyLinksAndAttachments(n, n, true);
+    safeChildren(n).forEach(refresh);
   };
-  assignIds(node, 0);
 
-  const walk = (n: MindNode, depth: number): MindNode => {
-    const newId = idMap.get(n.id) ?? generateNodeId();
-    let linkTo = n.linkTo;
-    if (linkTo) {
-      if (idMap.has(linkTo)) {
-        linkTo = idMap.get(linkTo);
-      } else if (existingIndex && !existingIndex.has(linkTo)) {
-        linkTo = undefined;
-      }
-    }
-    const links = linkTo ? undefined : cloneLinks(n.links, true);
-    const attachments = linkTo ? undefined : cloneAttachments(n.attachments, true);
-
-    if (depth >= MAX_TREE_DEPTH || ancestors.has(n)) {
-      const leaf: MindNode = { ...n, id: newId, children: [] };
-      if (linkTo) {
-        leaf.linkTo = linkTo;
-        delete leaf.note;
-      } else {
-        delete leaf.linkTo;
-      }
-      if (links) leaf.links = links;
-      else delete leaf.links;
-      if (attachments) leaf.attachments = attachments;
-      else delete leaf.attachments;
-      return leaf;
-    }
-
-    ancestors.add(n);
-    const children: MindNode[] = [];
-    for (const child of safeChildren(n)) {
-      if (!child || typeof child !== 'object') continue;
-      children.push(walk(child, depth + 1));
-    }
-    ancestors.delete(n);
-
-    const out: MindNode = {
-      ...n,
-      id: newId,
-      children,
-    };
-    if (linkTo) {
-      out.linkTo = linkTo;
-      delete out.note;
-    } else {
-      delete out.linkTo;
-    }
-    if (links) out.links = links;
-    else delete out.links;
-    if (attachments) out.attachments = attachments;
-    else delete out.attachments;
-    return out;
-  };
-  return walk(node, 0);
+  const cloned = cloneNode(node);
+  refresh(cloned);
+  return cloned;
 }
 
 /**
@@ -522,53 +499,21 @@ export function snapshotSubtreeForCopy(root: MindNode, instanceOrNodeId: string)
   const active = new Set<string>();
 
   const walk = (n: MindNode, depth: number): MindNode => {
-    if (depth >= MAX_TREE_DEPTH) {
-      const leaf: MindNode = {
-        ...n,
-        links: cloneLinks(n.links),
-        attachments: cloneAttachments(n.attachments),
-        children: [],
-      };
-      if (!leaf.links) delete leaf.links;
-      if (!leaf.attachments) delete leaf.attachments;
-      delete leaf.linkTo;
-      return leaf;
-    }
+    const out: MindNode = { ...n, children: [] };
     if (n.linkTo) {
+      // Keep links nested inside a larger branch, along with their cached label.
       const target = index.get(n.linkTo);
-      if (!target || active.has(target.id)) {
-        const leaf: MindNode = { ...n, children: [] };
-        delete leaf.linkTo;
-        delete leaf.note;
-        delete leaf.links;
-        delete leaf.attachments;
-        return leaf;
-      }
-      // Keep linkTo when copying a descendant link inside a larger branch,
-      // while preserving its cached text label.
-      const aliasCopy: MindNode = {
-        ...n,
-        text: target.text,
-        children: [],
-      };
-      delete aliasCopy.note;
-      delete aliasCopy.links;
-      delete aliasCopy.attachments;
-      return aliasCopy;
+      if (target && !active.has(target.id)) out.text = target.text;
+      else delete out.linkTo;
+      clearDetails(out);
+      return out;
     }
-    active.add(n.id);
-    const children = safeChildren(n).map((c) => walk(c, depth + 1));
-    active.delete(n.id);
-    const out: MindNode = {
-      ...n,
-      children,
-    };
-    const links = cloneLinks(n.links);
-    const attachments = cloneAttachments(n.attachments);
-    if (links) out.links = links;
-    else delete out.links;
-    if (attachments) out.attachments = attachments;
-    else delete out.attachments;
+    copyLinksAndAttachments(out, n);
+    if (depth < MAX_TREE_DEPTH) {
+      active.add(n.id);
+      out.children = safeChildren(n).map((child) => walk(child, depth + 1));
+      active.delete(n.id);
+    }
     return out;
   };
 
@@ -665,10 +610,6 @@ export function countNodes(root: MindNode): number {
   return walk(root, 0);
 }
 
-export function countDescendants(node: MindNode): number {
-  return Math.max(0, countNodes(node) - 1);
-}
-
 /**
  * Counts all expanded descendants under `node`, traversing through any nested
  * `linkTo` references using `index` with cycle protection.
@@ -714,59 +655,24 @@ export function addChildNode(
   root: MindNode,
   parentId: string,
   text = '',
-  explicitSide?: 'left' | 'right',
 ): { root: MindNode; newNodeId: string; added: boolean } {
-  if (!findNode(root, parentId)) {
-    return { root, newNodeId: '', added: false };
-  }
-
-  const newNodeId = generateNodeId();
-  const isAddingToRoot = root.id === parentId;
-  const side = isAddingToRoot ? explicitSide ?? chooseNextRootSide(root) : undefined;
+  const parent = findNode(root, parentId);
+  if (!parent) return { root, newNodeId: '', added: false };
 
   const newChild: MindNode = {
-    id: newNodeId,
+    id: generateNodeId(),
     text,
-    ...(side ? { side } : {}),
+    ...(parentId === root.id ? { side: chooseNextRootSide(root) } : {}),
     children: [],
   };
-
-  let added = false;
-  const ancestors = new Set<MindNode>();
-  const transform = (node: MindNode, depth: number): MindNode => {
-    if (node.id === parentId) {
-      added = true;
-      return {
-        ...node,
-        collapsed: false,
-        children: [...safeChildren(node), newChild],
-      };
-    }
-    const children = safeChildren(node);
-    if (children.length === 0 || depth >= MAX_TREE_DEPTH || ancestors.has(node)) {
-      return node;
-    }
-    ancestors.add(node);
-    let changed = false;
-    const nextChildren = children.map((child) => {
-      if (!child || typeof child !== 'object') return child;
-      const updated = transform(child, depth + 1);
-      if (updated !== child) changed = true;
-      return updated;
-    });
-    ancestors.delete(node);
-    if (!changed) return node;
-    return {
-      ...node,
-      children: nextChildren,
-    };
+  return {
+    root: updateNode(root, parentId, {
+      collapsed: false,
+      children: [...safeChildren(parent), newChild],
+    }),
+    newNodeId: newChild.id,
+    added: true,
   };
-
-  const nextRoot = transform(root, 0);
-  if (!added) {
-    return { root, newNodeId: '', added: false };
-  }
-  return { root: nextRoot, newNodeId, added: true };
 }
 
 export function addSiblingNode(
@@ -788,56 +694,27 @@ export function addSiblingNode(
     return { root: res.root, newNodeId: res.newNodeId };
   }
 
-  const newNodeId = generateNodeId();
   const isDepthOne = found.parent.id === root.id;
-  const parentChildren = safeChildren(found.parent);
+  const keepSide = isDepthOne && layout === 'mindmap';
+  const siblings = safeChildren(found.parent);
 
   let side: 'left' | 'right' | undefined;
-  if (isDepthOne) {
-    if (layout === 'mindmap') {
-      side = resolveDepthOneSide(parentChildren[found.index], found.index);
-    } else {
-      side = chooseNextRootSide(root);
-    }
-  }
+  if (keepSide) side = resolveDepthOneSide(siblings[found.index], found.index);
+  else if (isDepthOne) side = chooseNextRootSide(root);
 
   const newNode: MindNode = {
-    id: newNodeId,
+    id: generateNodeId(),
     text,
     ...(side ? { side } : {}),
     children: [],
   };
+  const nextSiblings = keepSide ? materialiseDepthOneSides(siblings) : [...siblings];
+  nextSiblings.splice(position === 'before' ? found.index : found.index + 1, 0, newNode);
 
-  const insertIndex = position === 'before' ? found.index : found.index + 1;
-
-  const ancestors = new Set<MindNode>();
-  const transform = (node: MindNode, depth: number): MindNode => {
-    if (node.id === found.parent.id) {
-      const next =
-        isDepthOne && layout === 'mindmap'
-          ? materialiseDepthOneSides(safeChildren(node))
-          : [...safeChildren(node)];
-      next.splice(insertIndex, 0, newNode);
-      return { ...node, children: next };
-    }
-    const children = safeChildren(node);
-    if (children.length === 0 || depth >= MAX_TREE_DEPTH || ancestors.has(node)) {
-      return node;
-    }
-    ancestors.add(node);
-    let changed = false;
-    const nextChildren = children.map((child) => {
-      if (!child || typeof child !== 'object') return child;
-      const updated = transform(child, depth + 1);
-      if (updated !== child) changed = true;
-      return updated;
-    });
-    ancestors.delete(node);
-    if (!changed) return node;
-    return { ...node, children: nextChildren };
+  return {
+    root: updateNode(root, found.parent.id, { children: nextSiblings }),
+    newNodeId: newNode.id,
   };
-
-  return { root: transform(root, 0), newNodeId };
 }
 
 export function updateNode(
@@ -848,46 +725,18 @@ export function updateNode(
   const patchKeys = Object.keys(patch) as Array<keyof MindNode>;
   if (patchKeys.length === 0) return root;
 
-  const syncAliasText = patch.text !== undefined;
-  const ancestors = new Set<MindNode>();
-
-  const transform = (node: MindNode, depth: number): MindNode => {
-    let nextNode = node;
+  return transformTree(root, (node) => {
     if (node.id === nodeId) {
-      let hasDiff = false;
-      for (const key of patchKeys) {
-        if (!Object.is(node[key], patch[key])) {
-          hasDiff = true;
-          break;
-        }
-      }
-      if (hasDiff) {
-        nextNode = { ...node, ...patch };
-      }
-    } else if (syncAliasText && node.linkTo === nodeId && node.text !== patch.text) {
-      nextNode = { ...node, text: patch.text as string };
+      return patchKeys.some((key) => !Object.is(node[key], patch[key]))
+        ? { ...node, ...patch }
+        : node;
     }
-
-    const children = safeChildren(nextNode);
-    if (children.length === 0 || depth >= MAX_TREE_DEPTH || ancestors.has(node)) {
-      return nextNode;
+    // Keep the cached label on linked aliases in step with their source.
+    if (patch.text !== undefined && node.linkTo === nodeId && node.text !== patch.text) {
+      return { ...node, text: patch.text };
     }
-    ancestors.add(node);
-    let childChanged = false;
-    const nextChildren = children.map((child) => {
-      if (!child || typeof child !== 'object') return child;
-      const updated = transform(child, depth + 1);
-      if (updated !== child) childChanged = true;
-      return updated;
-    });
-    ancestors.delete(node);
-    if (!childChanged) return nextNode;
-    return {
-      ...nextNode,
-      children: nextChildren,
-    };
-  };
-  return transform(root, 0);
+    return node;
+  });
 }
 
 /**
@@ -916,24 +765,16 @@ export function deleteNode(
   }
 
   const siblings = safeChildren(found.parent);
-  const doomed = siblings[found.index];
   const isDepthOneMindmap = layout === 'mindmap' && found.parent.id === root.id;
   let fallbackSelectionId = found.parent.id;
 
   if (isDepthOneMindmap) {
-    const targetSide = resolveDepthOneSide(siblings[found.index], found.index);
-    const sameSideIndices: number[] = [];
-    for (let i = 0; i < siblings.length; i++) {
-      const child = siblings[i];
-      if (child && typeof child === 'object' && resolveDepthOneSide(child, i) === targetSide) {
-        sameSideIndices.push(i);
-      }
-    }
-    const pos = sameSideIndices.indexOf(found.index);
+    const sameSide = sameSideIndices(siblings, found.index);
+    const pos = sameSide.indexOf(found.index);
     if (pos > 0) {
-      fallbackSelectionId = siblings[sameSideIndices[pos - 1]].id;
-    } else if (pos !== -1 && pos + 1 < sameSideIndices.length) {
-      fallbackSelectionId = siblings[sameSideIndices[pos + 1]].id;
+      fallbackSelectionId = siblings[sameSide[pos - 1]].id;
+    } else if (pos + 1 < sameSide.length) {
+      fallbackSelectionId = siblings[sameSide[pos + 1]].id;
     }
   } else if (siblings.length > 1) {
     fallbackSelectionId =
@@ -942,15 +783,7 @@ export function deleteNode(
 
   // Collect all canonical nodes inside the doomed subtree so any surviving
   // aliases elsewhere in the map can be cleanly promoted.
-  const doomedNodes = new Map<string, MindNode>();
-  if (doomed) {
-    const collectDoomed = (n: MindNode, depth: number) => {
-      if (!n || depth > MAX_TREE_DEPTH || doomedNodes.has(n.id)) return;
-      doomedNodes.set(n.id, n);
-      for (const c of safeChildren(n)) collectDoomed(c, depth + 1);
-    };
-    collectDoomed(doomed, 0);
-  }
+  const doomedNodes = buildNodeIndex(siblings[found.index]);
 
   // Find surviving aliases (outside doomedNodes) referencing any canonical node in doomedNodes.
   const survivingAliasesBySource = new Map<string, string[]>();
@@ -983,67 +816,22 @@ export function deleteNode(
     }
   }
 
-  const ancestors = new Set<MindNode>();
-  const transform = (node: MindNode, depth: number): MindNode => {
-    // Handle promotion or retargeting first
+  let nextRoot = transformTree(root, (node) => {
     let current = node;
     const promotedFrom = promotions.get(node.id);
     if (promotedFrom) {
-      const adoptedChildren = safeChildren(promotedFrom).map((c) => cloneNode(c));
-      const promoted: MindNode = {
-        ...node,
-        text: promotedFrom.text,
-        color: node.color || promotedFrom.color,
-        shape: node.shape || promotedFrom.shape,
-        children: adoptedChildren,
-      };
-      if (promotedFrom.note) promoted.note = promotedFrom.note;
-      else delete promoted.note;
-      const promotedLinks = cloneLinks(promotedFrom.links);
-      if (promotedLinks) promoted.links = promotedLinks;
-      else delete promoted.links;
-      const promotedAtts = cloneAttachments(promotedFrom.attachments);
-      if (promotedAtts) promoted.attachments = promotedAtts;
-      else delete promoted.attachments;
-      delete promoted.linkTo;
-      current = promoted;
+      const children = safeChildren(promotedFrom).map((c) => cloneNode(c));
+      current = adoptCanonicalContent(node, promotedFrom, children, false);
     } else if (retargets.has(node.id)) {
-      current = {
-        ...node,
-        linkTo: retargets.get(node.id),
-      };
+      current = { ...node, linkTo: retargets.get(node.id) };
     }
+    if (current.id !== found.parent.id) return current;
 
-    if (current.id === found.parent.id) {
-      const baseChildren = isDepthOneMindmap
-        ? materialiseDepthOneSides(safeChildren(current))
-        : safeChildren(current);
-      return {
-        ...current,
-        children: baseChildren
-          .filter((c) => c && c.id !== nodeId)
-          .map((c) => transform(c, depth + 1)),
-      };
-    }
-
-    const children = safeChildren(current);
-    if (children.length === 0 || depth >= MAX_TREE_DEPTH || ancestors.has(node)) {
-      return current;
-    }
-    ancestors.add(node);
-    let changed = current !== node;
-    const nextChildren = children.map((child) => {
-      if (!child || typeof child !== 'object') return child;
-      const updated = transform(child, depth + 1);
-      if (updated !== child) changed = true;
-      return updated;
-    });
-    ancestors.delete(node);
-    if (!changed) return node;
-    return { ...current, children: nextChildren };
-  };
-
-  let nextRoot = transform(root, 0);
+    const children = isDepthOneMindmap
+      ? materialiseDepthOneSides(safeChildren(current))
+      : safeChildren(current);
+    return { ...current, children: children.filter((c) => c.id !== nodeId) };
+  });
   if (promotedAliasIds.length > 0) {
     nextRoot = sanitiseLinksInTree(nextRoot);
   }
@@ -1060,16 +848,6 @@ export function toggleCollapseNode(root: MindNode, nodeId: string): MindNode {
   return updateNode(root, leafId, { collapsed: !target.collapsed });
 }
 
-export function setNodeCollapsed(root: MindNode, nodeId: string, collapsed: boolean): MindNode {
-  const leafId = getInstanceLeafNodeId(nodeId);
-  const target = findNode(root, leafId);
-  if (!target) return root;
-  const canonical = resolveCanonicalNode(root, leafId);
-  const hasKids = safeChildren(canonical ?? target).length > 0;
-  if (!hasKids || Boolean(target.collapsed) === collapsed) return root;
-  return updateNode(root, leafId, { collapsed });
-}
-
 export function reorderSibling(
   root: MindNode,
   nodeId: string,
@@ -1083,24 +861,14 @@ export function reorderSibling(
   const rawSiblings = safeChildren(found.parent);
 
   if (layout === 'mindmap' && found.parent.id === root.id) {
-    const targetSide = resolveDepthOneSide(rawSiblings[found.index], found.index);
-    const sameSideIndices: number[] = [];
-    for (let i = 0; i < rawSiblings.length; i++) {
-      const child = rawSiblings[i];
-      if (child && typeof child === 'object' && resolveDepthOneSide(child, i) === targetSide) {
-        sameSideIndices.push(i);
-      }
-    }
-    const pos = sameSideIndices.indexOf(found.index);
+    const sameSide = sameSideIndices(rawSiblings, found.index);
+    const pos = sameSide.indexOf(found.index);
     const nextPos = pos + delta;
-    if (pos === -1 || nextPos < 0 || nextPos >= sameSideIndices.length) return root;
+    if (nextPos < 0 || nextPos >= sameSide.length) return root;
 
-    const swapIndex = sameSideIndices[nextPos];
+    const swapIndex = sameSide[nextPos];
     const siblings = materialiseDepthOneSides(rawSiblings);
-    const tmp = siblings[found.index];
-    siblings[found.index] = siblings[swapIndex];
-    siblings[swapIndex] = tmp;
-
+    [siblings[found.index], siblings[swapIndex]] = [siblings[swapIndex], siblings[found.index]];
     return updateNode(root, found.parent.id, { children: siblings });
   }
 
@@ -1126,19 +894,10 @@ export function indentNode(
   const rawSiblings = safeChildren(found.parent);
   const isDepthOneMindmap = layout === 'mindmap' && found.parent.id === root.id;
 
-  let prevIndex = found.index - 1;
-  if (isDepthOneMindmap) {
-    const targetSide = resolveDepthOneSide(rawSiblings[found.index], found.index);
-    prevIndex = -1;
-    for (let i = found.index - 1; i >= 0; i--) {
-      const candidate = rawSiblings[i];
-      if (candidate && typeof candidate === 'object' && resolveDepthOneSide(candidate, i) === targetSide) {
-        prevIndex = i;
-        break;
-      }
-    }
-  }
-
+  const candidates = isDepthOneMindmap
+    ? sameSideIndices(rawSiblings, found.index)
+    : rawSiblings.map((_, i) => i);
+  const prevIndex = candidates[candidates.indexOf(found.index) - 1] ?? -1;
   if (prevIndex < 0) return root;
 
   const siblings = isDepthOneMindmap
@@ -1185,7 +944,7 @@ export function outdentNode(root: MindNode, nodeId: string): MindNode {
 
   // Remove from parent, insert right after parent under grandparent.
   const withoutMoving = updateNode(root, parentInfo.parent.id, {
-    children: parentChildren.filter((c) => c && c.id !== nodeId),
+    children: parentChildren.filter((c) => c.id !== nodeId),
   });
 
   const grandNode = findNode(withoutMoving, grandInfo.parent.id);
@@ -1222,7 +981,7 @@ export function reparentNode(
     : safeChildren(currentParent.parent);
 
   const detached = updateNode(root, currentParent.parent.id, {
-    children: currentSiblings.filter((c) => c && c.id !== dragId),
+    children: currentSiblings.filter((c) => c.id !== dragId),
   });
 
   const nextDragging: MindNode =
@@ -1277,63 +1036,60 @@ export function duplicateBranch(
 
 // --- Copy, Paste, and Linked-Duplicate Operations ---
 
+/**
+ * Appends `child` beneath the canonical node behind `parentInstanceId`, opening
+ * both that node and the alias it was reached through.
+ */
+function attachChild(
+  root: MindNode,
+  parentInstanceId: string,
+  child: MindNode,
+): { root: MindNode; newInstanceId: string } | null {
+  const parentLeaf = findNode(root, getInstanceLeafNodeId(parentInstanceId));
+  const target = resolveCanonicalNode(root, parentInstanceId);
+  if (!target) return null;
+
+  const placed: MindNode = { ...child };
+  if (target.id === root.id) placed.side = chooseNextRootSide(root);
+  else delete placed.side;
+
+  let nextRoot = updateNode(root, target.id, {
+    collapsed: false,
+    children: [...safeChildren(target), placed],
+  });
+  if (parentLeaf && parentLeaf.id !== target.id && parentLeaf.collapsed) {
+    nextRoot = updateNode(nextRoot, parentLeaf.id, { collapsed: false });
+  }
+  return {
+    root: nextRoot,
+    newInstanceId: composeChildInstanceId(
+      parentInstanceId,
+      child.id,
+      Boolean(parentLeaf?.linkTo),
+    ),
+  };
+}
+
 export function pasteSubtreeAsChild(
   root: MindNode,
   parentInstanceId: string,
   subtree: MindNode,
   preserveOriginalIds = false,
 ): { root: MindNode; newNodeId: string; newInstanceId: string; added: boolean } {
-  const parentLeafId = getInstanceLeafNodeId(parentInstanceId);
-  const parentLeaf = findNode(root, parentLeafId);
-  const targetParentCanonicalId = resolveCanonicalNodeId(root, parentInstanceId);
-  const targetParent = findNode(root, targetParentCanonicalId);
-  if (!targetParent) {
-    return { root, newNodeId: '', newInstanceId: '', added: false };
-  }
-
   const existingIndex = buildNodeIndex(root);
-  let canPreserveIds = preserveOriginalIds;
-  if (canPreserveIds) {
-    const subIndex = buildNodeIndex(subtree);
-    for (const id of subIndex.keys()) {
-      if (existingIndex.has(id)) {
-        canPreserveIds = false;
-        break;
-      }
-    }
-  }
+  const canPreserveIds =
+    preserveOriginalIds &&
+    ![...buildNodeIndex(subtree).keys()].some((id) => existingIndex.has(id));
+  const cloned = canPreserveIds ? cloneNode(subtree) : cloneNodeWithFreshIds(subtree, root);
 
-  const cloned = canPreserveIds
-    ? cloneNode(subtree)
-    : cloneNodeWithFreshIds(subtree, root);
-
-  if (targetParentCanonicalId === root.id) {
-    cloned.side = chooseNextRootSide(root);
-  } else {
-    delete cloned.side;
-  }
-
-  let candidate = updateNode(root, targetParentCanonicalId, {
-    collapsed: false,
-    children: [...safeChildren(targetParent), cloned],
-  });
-
-  if (parentLeaf && parentLeaf.id !== targetParentCanonicalId && parentLeaf.collapsed) {
-    candidate = updateNode(candidate, parentLeaf.id, { collapsed: false });
-  }
-
-  // Sanitise any links inside the pasted subtree that might create a cycle in the destination.
-  if (hasLinkGraphCycle(candidate)) {
-    candidate = sanitiseLinksInTree(candidate);
-  }
-
-  const parentIsAlias = Boolean(parentLeaf?.linkTo);
-  const newInstanceId = composeChildInstanceId(parentInstanceId, cloned.id, parentIsAlias);
+  const attached = attachChild(root, parentInstanceId, cloned);
+  if (!attached) return { root, newNodeId: '', newInstanceId: '', added: false };
 
   return {
-    root: candidate,
+    // Links inside the pasted subtree can create a cycle in the destination.
+    root: hasLinkGraphCycle(attached.root) ? sanitiseLinksInTree(attached.root) : attached.root,
     newNodeId: cloned.id,
-    newInstanceId,
+    newInstanceId: attached.newInstanceId,
     added: true,
   };
 }
@@ -1369,86 +1125,35 @@ export function pasteLinkedNodeAsChild(
   added: boolean;
   error?: string;
 } {
-  const canonicalSourceId = resolveCanonicalNodeId(root, sourceNodeId);
-  const canonicalSource = findNode(root, canonicalSourceId);
-  if (!canonicalSource) {
-    return {
-      root,
-      newNodeId: '',
-      newInstanceId: '',
-      added: false,
-      error: 'Original node no longer exists in this map',
-    };
-  }
-  if (canonicalSource.id === root.id) {
-    return {
-      root,
-      newNodeId: '',
-      newInstanceId: '',
-      added: false,
-      error: 'Cannot link the central root node inside itself',
-    };
+  const fail = (error: string) => ({
+    root,
+    newNodeId: '',
+    newInstanceId: '',
+    added: false,
+    error,
+  });
+
+  const source = resolveCanonicalNode(root, sourceNodeId);
+  if (!source) return fail('Original node no longer exists in this map');
+  if (source.id === root.id) return fail('Cannot link the central root node inside itself');
+  if (wouldCreateLinkCycle(root, source.id, parentInstanceId)) {
+    return fail('Cannot create a circular link');
   }
 
-  if (wouldCreateLinkCycle(root, canonicalSource.id, parentInstanceId)) {
-    return {
-      root,
-      newNodeId: '',
-      newInstanceId: '',
-      added: false,
-      error: 'Cannot create a circular link',
-    };
-  }
-
-  const parentLeafId = getInstanceLeafNodeId(parentInstanceId);
-  const parentLeaf = findNode(root, parentLeafId);
-  const targetParentCanonicalId = resolveCanonicalNodeId(root, parentInstanceId);
-  const targetParent = findNode(root, targetParentCanonicalId);
-  if (!targetParent) {
-    return {
-      root,
-      newNodeId: '',
-      newInstanceId: '',
-      added: false,
-      error: 'Target node not found',
-    };
-  }
-
-  const newNodeId = generateNodeId();
-  const side = targetParentCanonicalId === root.id ? chooseNextRootSide(root) : undefined;
-  const aliasNode: MindNode = {
-    id: newNodeId,
-    text: canonicalSource.text,
-    linkTo: canonicalSource.id,
-    ...(side ? { side } : {}),
+  const alias: MindNode = {
+    id: generateNodeId(),
+    text: source.text,
+    linkTo: source.id,
     children: [],
   };
-
-  let candidate = updateNode(root, targetParentCanonicalId, {
-    collapsed: false,
-    children: [...safeChildren(targetParent), aliasNode],
-  });
-  if (parentLeaf && parentLeaf.id !== targetParentCanonicalId && parentLeaf.collapsed) {
-    candidate = updateNode(candidate, parentLeaf.id, { collapsed: false });
-  }
-
-  if (hasLinkGraphCycle(candidate)) {
-    return {
-      root,
-      newNodeId: '',
-      newInstanceId: '',
-      added: false,
-      error: 'Cannot create a circular link',
-    };
-  }
-
-  const parentIsAlias = Boolean(parentLeaf?.linkTo);
-  const newInstanceId = composeChildInstanceId(parentInstanceId, newNodeId, parentIsAlias);
+  const attached = attachChild(root, parentInstanceId, alias);
+  if (!attached) return fail('Target node not found');
+  if (hasLinkGraphCycle(attached.root)) return fail('Cannot create a circular link');
 
   return {
-    root: candidate,
-    newNodeId,
-    newInstanceId,
+    root: attached.root,
+    newNodeId: alias.id,
+    newInstanceId: attached.newInstanceId,
     added: true,
   };
 }
@@ -1460,51 +1165,16 @@ export function pasteLinkedNodeAsChild(
 export function unlinkNode(root: MindNode, aliasInstanceOrNodeId: string): MindNode {
   const leafId = getInstanceLeafNodeId(aliasInstanceOrNodeId);
   const alias = findNode(root, leafId);
-  if (!alias || !alias.linkTo) return root;
+  if (!alias?.linkTo) return root;
   const canonical = resolveCanonicalNode(root, leafId);
-  if (!canonical) {
-    const cleaned = { ...alias };
-    delete cleaned.linkTo;
+  if (!canonical || canonical.id === alias.id) {
     return updateNode(root, leafId, { linkTo: undefined });
   }
 
-  const clonedSubtree = cloneNodeWithFreshIds(canonical, root);
-  const independentChildren = safeChildren(clonedSubtree);
-
-  const ancestors = new Set<MindNode>();
-  const transform = (node: MindNode, depth: number): MindNode => {
-    if (node.id === leafId) {
-      const next: MindNode = {
-        ...node,
-        text: canonical.text,
-        color: node.color || canonical.color,
-        shape: node.shape || canonical.shape,
-        children: independentChildren,
-      };
-      if (canonical.note) next.note = canonical.note;
-      else delete next.note;
-      const clonedLinks = cloneLinks(canonical.links, true);
-      if (clonedLinks) next.links = clonedLinks;
-      else delete next.links;
-      const clonedAtts = cloneAttachments(canonical.attachments, true);
-      if (clonedAtts) next.attachments = clonedAtts;
-      else delete next.attachments;
-      delete next.linkTo;
-      return next;
-    }
-    const children = safeChildren(node);
-    if (children.length === 0 || depth >= MAX_TREE_DEPTH || ancestors.has(node)) return node;
-    ancestors.add(node);
-    let changed = false;
-    const nextChildren = children.map((c) => {
-      const updated = transform(c, depth + 1);
-      if (updated !== c) changed = true;
-      return updated;
-    });
-    ancestors.delete(node);
-    return changed ? { ...node, children: nextChildren } : node;
-  };
-  return transform(root, 0);
+  const children = safeChildren(cloneNodeWithFreshIds(canonical, root));
+  return transformTree(root, (node) =>
+    node.id === leafId ? adoptCanonicalContent(node, canonical, children, true) : node,
+  );
 }
 
 /**
@@ -1546,7 +1216,9 @@ export function parseClipboardTextToNodes(rawText: string): MindNode[] {
     return [{ id: generateNodeId(), text: clean, children: [] }];
   }
 
-  const parsed: Array<{ indent: number; text: string }> = [];
+  // A bullet sits one step below an unbulleted line at the same indent, so a branch
+  // copied by `nodeToMarkdownText` (plain title, then bullets) keeps its hierarchy.
+  const parsed: Array<{ level: number; text: string }> = [];
   for (const line of rawLines) {
     let indent = 0;
     let i = 0;
@@ -1554,18 +1226,20 @@ export function parseClipboardTextToNodes(rawText: string): MindNode[] {
       indent += line[i] === '\t' ? 2 : 1;
       i++;
     }
-    const stripped = line.slice(i).replace(/^[-*+]\s+/, '').trim();
-    if (!stripped) continue;
-    parsed.push({ indent, text: stripped });
+    const content = line.slice(i);
+    const isBullet = /^[-*+]\s+/.test(content);
+    const text = content.replace(/^[-*+]\s+/, '').trim();
+    if (!text) continue;
+    parsed.push({ level: indent * 2 + (isBullet ? 1 : 0), text });
   }
   if (parsed.length === 0) return [];
 
   const roots: MindNode[] = [];
-  const stack: Array<{ indent: number; node: MindNode }> = [];
+  const stack: Array<{ level: number; node: MindNode }> = [];
 
   for (const entry of parsed) {
     const node: MindNode = { id: generateNodeId(), text: entry.text, children: [] };
-    while (stack.length > 0 && stack[stack.length - 1].indent >= entry.indent) {
+    while (stack.length > 0 && stack[stack.length - 1].level >= entry.level) {
       stack.pop();
     }
     if (stack.length === 0) {
@@ -1574,7 +1248,7 @@ export function parseClipboardTextToNodes(rawText: string): MindNode[] {
       const parent = stack[stack.length - 1].node;
       parent.children = [...safeChildren(parent), node];
     }
-    stack.push({ indent: entry.indent, node });
+    stack.push({ level: entry.level, node });
   }
   return roots;
 }
@@ -1583,36 +1257,12 @@ export function parseClipboardTextToNodes(rawText: string): MindNode[] {
 
 export function setAllCollapsed(root: MindNode, collapsed: boolean): MindNode {
   const index = buildNodeIndex(root);
-  const ancestors = new Set<MindNode>();
-  const walk = (node: MindNode, depth: number): MindNode => {
-    const children = safeChildren(node);
+  return transformTree(root, (node, depth) => {
     const canonical = node.linkTo ? index.get(node.linkTo) ?? node : node;
-    const hasEffectiveKids = safeChildren(canonical).length > 0;
-    const nextCollapsed = depth > 0 && hasEffectiveKids ? collapsed : false;
-    const collapsedChanged = Boolean(node.collapsed) !== nextCollapsed;
-
-    if (children.length === 0 || depth >= MAX_TREE_DEPTH || ancestors.has(node)) {
-      return collapsedChanged ? { ...node, collapsed: nextCollapsed } : node;
-    }
-
-    ancestors.add(node);
-    let childChanged = false;
-    const nextChildren = children.map((c) => {
-      if (!c || typeof c !== 'object') return c;
-      const next = walk(c, depth + 1);
-      if (next !== c) childChanged = true;
-      return next;
-    });
-    ancestors.delete(node);
-
-    if (!collapsedChanged && !childChanged) return node;
-    return {
-      ...node,
-      collapsed: nextCollapsed,
-      children: childChanged ? nextChildren : children,
-    };
-  };
-  return walk(root, 0);
+    const hasChildren = safeChildren(canonical).length > 0;
+    const nextCollapsed = depth > 0 && hasChildren ? collapsed : false;
+    return Boolean(node.collapsed) === nextCollapsed ? node : { ...node, collapsed: nextCollapsed };
+  });
 }
 
 /**
@@ -1711,31 +1361,9 @@ export function expandPathToNode(root: MindNode, targetInstanceId: string): Mind
   }
 
   if (idsToOpen.size === 0) return root;
-
-  const ancestors = new Set<MindNode>();
-  const walk = (node: MindNode, depth: number): MindNode => {
-    const shouldOpen = idsToOpen.has(node.id) && node.collapsed === true;
-    const children = safeChildren(node);
-    if (children.length === 0 || depth >= MAX_TREE_DEPTH || ancestors.has(node)) {
-      return shouldOpen ? { ...node, collapsed: false } : node;
-    }
-    ancestors.add(node);
-    let childChanged = false;
-    const nextChildren = children.map((c) => {
-      if (!c || typeof c !== 'object') return c;
-      const next = walk(c, depth + 1);
-      if (next !== c) childChanged = true;
-      return next;
-    });
-    ancestors.delete(node);
-    if (!shouldOpen && !childChanged) return node;
-    return {
-      ...node,
-      ...(shouldOpen ? { collapsed: false } : {}),
-      children: childChanged ? nextChildren : children,
-    };
-  };
-  return walk(root, 0);
+  return transformTree(root, (node) =>
+    idsToOpen.has(node.id) && node.collapsed ? { ...node, collapsed: false } : node,
+  );
 }
 
 /**
@@ -1747,7 +1375,7 @@ export function toggleMarkdownTaskLine(markdown: string, lineIndex: number): str
   if (lineIndex < 0 || lineIndex >= lines.length) return markdown;
   const line = lines[lineIndex];
   const updated = line.replace(
-    /^(\s*(?:[-*+]|\d+[.)])\s+\[)([ xX])(\])/,
+    /^((?:\s*>)*\s*(?:[-*+]|\d+[.)])\s+\[)([ xX])(\])/,
     (_, prefix: string, mark: string, suffix: string) =>
       `${prefix}${mark.toLowerCase() === 'x' ? ' ' : 'x'}${suffix}`,
   );
@@ -1757,19 +1385,6 @@ export function toggleMarkdownTaskLine(markdown: string, lineIndex: number): str
 }
 
 // --- Cross-Node Relationship Operations ---
-
-export function generateRelationshipId(): string {
-  const c = typeof globalThis !== 'undefined' ? globalThis.crypto : undefined;
-  if (c && typeof c.randomUUID === 'function') {
-    return `rel_${c.randomUUID().slice(0, 12)}`;
-  }
-  if (c && typeof c.getRandomValues === 'function') {
-    const bytes = new Uint8Array(6);
-    c.getRandomValues(bytes);
-    return 'rel_' + Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-  }
-  return `rel_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
-}
 
 export function addRelationship(
   relationships: NodeRelationship[] | undefined,
@@ -1864,6 +1479,20 @@ export function updateRelationship(
   return changed ? next : relationships;
 }
 
+/** Arrow glyph for a connection, read from its `fromId` node to its `toId` node. */
+export function relationshipArrow(direction: RelationshipDirection | undefined): string {
+  switch (direction) {
+    case 'both':
+      return '↔';
+    case 'none':
+      return '—';
+    case 'backward':
+      return '←';
+    default:
+      return '→';
+  }
+}
+
 export function reverseRelationship(
   relationships: NodeRelationship[] | undefined,
   id: string,
@@ -1873,17 +1502,11 @@ export function reverseRelationship(
   const next = relationships.map((rel) => {
     if (rel.id !== id) return rel;
     changed = true;
-    const nextDir: RelationshipDirection =
-      rel.direction === 'backward'
-        ? 'forward'
-        : rel.direction === 'both' || rel.direction === 'none'
-          ? rel.direction
-          : 'forward';
+    // Swapping the endpoints alone turns the arrow round, for 'backward' links too.
     return {
       ...rel,
       fromId: rel.toId,
       toId: rel.fromId,
-      direction: nextDir,
       ...(rel.curveOffset ? { curveOffset: -rel.curveOffset } : {}),
     };
   });

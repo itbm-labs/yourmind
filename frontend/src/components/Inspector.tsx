@@ -42,8 +42,10 @@ import {
   countNodes,
   findRelationshipsForNode,
   getNodeDetailsSummary,
+  relationshipArrow,
 } from '../state/treeOps';
-import { LAYOUT_OPTIONS, LayoutIconSvg } from './TopBar';
+import { LAYOUT_OPTIONS } from '../state/layoutOptions';
+import { LayoutIconSvg } from './LayoutIconSvg';
 
 const RelationshipStyleIconSvg: React.FC<{ styleId: RelationshipStyle; size?: number }> = ({
   styleId,
@@ -153,6 +155,8 @@ const BACKGROUNDS: Array<{ id: CanvasBackground; label: string }> = [
   { id: 'plain', label: 'Plain' },
 ];
 
+const FLIPPED_ARROWS: Record<string, string> = { '→': '←', '←': '→' };
+
 function toColorInputHex(raw: string | undefined, fallback = '#0d8a78'): string {
   const val = (raw ?? '').trim();
   if (/^#[0-9a-fA-F]{6}$/.test(val)) return val.toLowerCase();
@@ -162,6 +166,30 @@ function toColorInputHex(raw: string | undefined, fallback = '#0d8a78'): string 
   }
   return fallback;
 }
+
+/**
+ * Saved labels are trimmed, so the raw text stays here while the user types.
+ * Without it, the space between two words disappears as soon as it is typed.
+ */
+const RelationshipLabelInput: React.FC<{
+  label: string;
+  onChange: (label: string) => void;
+}> = ({ label, onChange }) => {
+  const [draft, setDraft] = useState(label);
+  return (
+    <input
+      type="text"
+      className="rel-inspector-input"
+      placeholder="e.g. uses SDK, depends on…"
+      maxLength={160}
+      value={draft.trim() === label ? draft : label}
+      onChange={(e) => {
+        setDraft(e.target.value);
+        onChange(e.target.value);
+      }}
+    />
+  );
+};
 
 export const Inspector: React.FC<InspectorProps> = ({
   map,
@@ -317,11 +345,7 @@ export const Inspector: React.FC<InspectorProps> = ({
                     {getNodeLabel(selectedRelationship.fromId)}
                   </button>
                   <span style={{ color: 'var(--text-muted)', flexShrink: 0 }}>
-                    {selectedRelationship.direction === 'both'
-                      ? '↔'
-                      : selectedRelationship.direction === 'none'
-                        ? '—'
-                        : '→'}
+                    {relationshipArrow(selectedRelationship.direction)}
                   </span>
                   <button
                     type="button"
@@ -347,15 +371,10 @@ export const Inspector: React.FC<InspectorProps> = ({
 
             <div className="inspector-section">
               <span className="section-label">Label</span>
-              <input
-                type="text"
-                className="rel-inspector-input"
-                placeholder="e.g. uses SDK, depends on…"
-                maxLength={160}
-                value={selectedRelationship.label ?? ''}
-                onChange={(e) =>
-                  onUpdateRelationship(selectedRelationship.id, { label: e.target.value })
-                }
+              <RelationshipLabelInput
+                key={selectedRelationship.id}
+                label={selectedRelationship.label ?? ''}
+                onChange={(label) => onUpdateRelationship(selectedRelationship.id, { label })}
               />
               <p className="section-hint">
                 Tip: Click any arrow on the canvas and start typing to label it directly.
@@ -637,14 +656,10 @@ export const Inspector: React.FC<InspectorProps> = ({
                   {nodeRelationships.map((rel) => {
                     const isOutgoing = rel.fromId === activeRealNodeId;
                     const partnerId = isOutgoing ? rel.toId : rel.fromId;
-                    const arrow =
-                      rel.direction === 'both'
-                        ? '↔'
-                        : rel.direction === 'none'
-                          ? '—'
-                          : isOutgoing
-                            ? '→'
-                            : '←';
+                    const outgoingArrow = relationshipArrow(rel.direction);
+                    const arrow = isOutgoing
+                      ? outgoingArrow
+                      : (FLIPPED_ARROWS[outgoingArrow] ?? outgoingArrow);
                     return (
                       <div key={rel.id} className="rel-list-item">
                         <button

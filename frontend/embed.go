@@ -1,3 +1,4 @@
+// Package frontend embeds the built web interface in the desktop binary.
 package frontend
 
 import (

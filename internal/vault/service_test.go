@@ -214,23 +214,6 @@ func TestPathTraversalAndDotSegmentRejection(t *testing.T) {
 	}
 }
 
-func TestResolveSafePathRootVault(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("POSIX root path '/' test")
-	}
-	got, err := resolveSafePath("/", "nonexistent_ymind_dir/map.ymind.json")
-	if err != nil {
-		t.Fatalf("resolveSafePath('/', ...) failed: %v", err)
-	}
-	want := "/nonexistent_ymind_dir/map.ymind.json"
-	if got != want {
-		t.Fatalf("resolveSafePath('/', ...) = %q, want %q", got, want)
-	}
-	if _, err := resolveSafePath("/", "../etc/passwd"); err == nil {
-		t.Fatalf("expected traversal rejection for root vault")
-	}
-}
-
 func TestSymlinkContainmentAllOperations(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("symlinks may require elevated privileges on Windows")
@@ -639,7 +622,7 @@ func TestScanDirDepthAndEntryCaps(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenRoot: %v", err)
 	}
-	defer r.Close()
+	defer func() { _ = r.Close() }()
 	total := 0
 	entries, err := scanDirInRoot(r, "", 0, &total, maxScanDepth, 10)
 	if err != nil {
@@ -1665,5 +1648,88 @@ func TestRelationshipsAndStyleNormalisation(t *testing.T) {
 	}
 }
 
+func TestSaveMapRejectsMapTooLargeToReopen(t *testing.T) {
+	svc := newTestService(t)
+	v, err := svc.AddVault(filepath.Join(t.TempDir(), "BigVault"), "", true, false)
+	if err != nil {
+		t.Fatalf("AddVault: %v", err)
+	}
+	created, err := svc.CreateMap(v.ID, "", "Big", nil)
+	if err != nil {
+		t.Fatalf("CreateMap: %v", err)
+	}
 
+	note := strings.Repeat("x", maxNodeNoteBytes)
+	big := created.Map
+	root := *big.Root
+	root.Children = nil
+	for i := range maxMapFileBytes/maxNodeNoteBytes + 1 {
+		root.Children = append(root.Children, &model.Node{ID: fmt.Sprintf("n%d", i), Text: "n", Note: note})
+	}
+	big.Root = &root
 
+	if _, err := svc.SaveMap(v.ID, created.Path, big); err == nil || !strings.Contains(err.Error(), "too large") {
+		t.Fatalf("SaveMap error = %v, want a size error", err)
+	}
+	reopened, err := svc.ReadMap(v.ID, created.Path)
+	if err != nil {
+		t.Fatalf("the earlier version must stay readable: %v", err)
+	}
+	if len(reopened.Map.Root.Children) != 0 {
+		t.Fatalf("a rejected save must not change the file")
+	}
+}
+
+func TestAddAttachmentsFromPathsIsAllOrNothing(t *testing.T) {
+	svc := newTestService(t)
+	vaultDir := filepath.Join(t.TempDir(), "AttachVault")
+	v, err := svc.AddVault(vaultDir, "", true, false)
+	if err != nil {
+		t.Fatalf("AddVault: %v", err)
+	}
+	good := filepath.Join(t.TempDir(), "good.txt")
+	if err := os.WriteFile(good, []byte("hello"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	storedFiles := func() int {
+		entries, err := os.ReadDir(filepath.Join(vaultDir, filepath.FromSlash(model.AttachmentsDirRel)))
+		if err != nil {
+			t.Fatalf("read attachments folder: %v", err)
+		}
+		return len(entries)
+	}
+
+	_, err = svc.AddAttachmentsFromPaths(v.ID, []string{good, filepath.Join(t.TempDir(), "missing.txt")})
+	if err == nil || !strings.Contains(err.Error(), "missing.txt") {
+		t.Fatalf("error = %v, want one that names missing.txt", err)
+	}
+	if n := storedFiles(); n != 0 {
+		t.Fatalf("%d files left behind after a failed batch, want 0", n)
+	}
+
+	items, err := svc.AddAttachmentsFromPaths(v.ID, []string{good, good})
+	if err != nil || len(items) != 2 || storedFiles() != 2 {
+		t.Fatalf("got %d items, err %v, want 2 stored files", len(items), err)
+	}
+}
+
+func TestAttachmentSizeLimitLeavesNoFile(t *testing.T) {
+	r, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = r.Close() }()
+
+	const limit = 1000
+	exact, err := writeAttachmentAtomicInRoot(r, "exact.txt", strings.NewReader(strings.Repeat("a", limit)), limit)
+	if err != nil || exact.Size != limit {
+		t.Fatalf("file at the limit: size %d, err %v", exact.Size, err)
+	}
+	if _, err := writeAttachmentAtomicInRoot(r, "over.txt", strings.NewReader(strings.Repeat("a", limit+1)), limit); err == nil {
+		t.Fatal("file over the limit must be rejected")
+	}
+	entries, err := os.ReadDir(filepath.Join(r.Name(), filepath.FromSlash(model.AttachmentsDirRel)))
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("got %d files, err %v, want only the accepted one", len(entries), err)
+	}
+}

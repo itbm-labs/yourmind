@@ -80,6 +80,18 @@ export interface LayoutBounds {
   height: number;
 }
 
+export type Bounds = Pick<LayoutBounds, 'minX' | 'minY' | 'maxX' | 'maxY'>;
+
+export function unionBounds(a: Bounds, b: Bounds | null): Bounds {
+  if (!b) return a;
+  return {
+    minX: Math.min(a.minX, b.minX),
+    minY: Math.min(a.minY, b.minY),
+    maxX: Math.max(a.maxX, b.maxX),
+    maxY: Math.max(a.maxY, b.maxY),
+  };
+}
+
 export interface LayoutResult {
   nodes: PositionedNode[];
   edges: PositionedEdge[];

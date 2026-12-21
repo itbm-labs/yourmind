@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"path"
 	"runtime"
 	"strings"
 	"sync"
@@ -180,32 +181,12 @@ func (m *Manager) subscribeEvents(onEvent func(name string, cb func(payload any)
 	})
 
 	onEvent(updater.EventNoUpdate, func(any) {
-		m.updateAndEmit(func(st *model.UpdateStatus) {
-			st.State = string(updater.StateUpToDate)
-			st.LatestVersion = ""
-			st.ReleaseName = ""
-			st.ReleaseNotes = ""
-			st.PublishedAt = ""
-			st.ReleaseURL = ""
-			st.AssetName = ""
-			st.AssetSize = 0
-			st.CanAutoInstall = false
-			st.Downloaded = 0
-			st.Total = 0
-			st.ErrorMessage = ""
-			st.CheckedAt = time.Now().UTC().Format(time.RFC3339)
-		})
+		m.updateAndEmit(markUpToDate)
 	})
 
 	onEvent(updater.EventUpdateAvailable, func(payload any) {
 		rel := decodeRelease(payload)
-		m.updateAndEmit(func(st *model.UpdateStatus) {
-			st.State = string(updater.StateAvailable)
-			st.ErrorMessage = ""
-			st.Downloaded = 0
-			st.CheckedAt = time.Now().UTC().Format(time.RFC3339)
-			applyReleaseToStatus(st, rel)
-		})
+		m.updateAndEmit(func(st *model.UpdateStatus) { markAvailable(st, rel) })
 	})
 
 	onEvent(updater.EventDownloadStarted, func(payload any) {
@@ -315,31 +296,11 @@ func (m *Manager) Check(ctx context.Context, manual bool) (model.UpdateStatus, e
 	}
 
 	if rel == nil {
-		m.updateAndEmit(func(st *model.UpdateStatus) {
-			st.State = string(updater.StateUpToDate)
-			st.LatestVersion = ""
-			st.ReleaseName = ""
-			st.ReleaseNotes = ""
-			st.PublishedAt = ""
-			st.ReleaseURL = ""
-			st.AssetName = ""
-			st.AssetSize = 0
-			st.CanAutoInstall = false
-			st.Downloaded = 0
-			st.Total = 0
-			st.ErrorMessage = ""
-			st.CheckedAt = time.Now().UTC().Format(time.RFC3339)
-		})
+		m.updateAndEmit(markUpToDate)
 		return m.GetStatus(), nil
 	}
 
-	m.updateAndEmit(func(st *model.UpdateStatus) {
-		st.State = string(updater.StateAvailable)
-		st.ErrorMessage = ""
-		st.Downloaded = 0
-		st.CheckedAt = time.Now().UTC().Format(time.RFC3339)
-		applyReleaseToStatus(st, rel)
-	})
+	m.updateAndEmit(func(st *model.UpdateStatus) { markAvailable(st, rel) })
 	return m.GetStatus(), nil
 }
 
@@ -460,11 +421,33 @@ func validateReleaseURL(rawURL, repo string) error {
 		return errors.New("release URL must point to https://github.com")
 	}
 	expectedPrefix := "/" + strings.ToLower(strings.Trim(repo, "/")) + "/"
-	cleanPath := strings.ToLower(u.Path)
+	if strings.Contains(u.Path, "\\") {
+		return errors.New("release URL must not contain a backslash")
+	}
+	// Resolve ".." segments first, because a browser does so before it opens the page.
+	cleanPath := strings.ToLower(path.Clean(u.Path))
 	if !strings.HasPrefix(cleanPath, expectedPrefix) && cleanPath != strings.TrimSuffix(expectedPrefix, "/") {
 		return fmt.Errorf("release URL must belong to repository %s", repo)
 	}
 	return nil
+}
+
+// markUpToDate clears every release field and keeps the version and skip preference.
+func markUpToDate(st *model.UpdateStatus) {
+	*st = model.UpdateStatus{
+		State:          string(updater.StateUpToDate),
+		CurrentVersion: st.CurrentVersion,
+		SkippedVersion: st.SkippedVersion,
+		CheckedAt:      time.Now().UTC().Format(time.RFC3339),
+	}
+}
+
+func markAvailable(st *model.UpdateStatus, rel *updater.Release) {
+	st.State = string(updater.StateAvailable)
+	st.ErrorMessage = ""
+	st.Downloaded = 0
+	st.CheckedAt = time.Now().UTC().Format(time.RFC3339)
+	applyReleaseToStatus(st, rel)
 }
 
 func (m *Manager) updateAndEmit(mutate func(st *model.UpdateStatus)) {

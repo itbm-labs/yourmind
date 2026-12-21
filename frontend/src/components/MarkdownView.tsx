@@ -320,6 +320,26 @@ function parseBlocks(lines: string[], baseOffset = 0, depth = 0): BlockNode[] {
   return blocks;
 }
 
+const ExternalAnchor: React.FC<{
+  url: string;
+  onOpenUrl: (url: string) => void;
+  children: React.ReactNode;
+}> = ({ url, onOpenUrl, children }) => (
+  <a
+    href={url}
+    className="md-link"
+    title={url}
+    onClick={(e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      onOpenUrl(url);
+    }}
+  >
+    {children}
+    <ExternalLink size={11} className="md-link-icon" aria-hidden="true" />
+  </a>
+);
+
 function renderInline(
   text: string,
   onOpenUrl: (url: string) => void,
@@ -389,9 +409,9 @@ function renderInline(
 
     // Markdown link [label](url)
     if (ch === '[') {
-      const closeBracket = findMatchingBracket(text, i);
+      const closeBracket = findClosing(text, i, '[', ']');
       if (closeBracket !== -1 && text[closeBracket + 1] === '(') {
-        const closeParen = findMatchingParen(text, closeBracket + 1);
+        const closeParen = findClosing(text, closeBracket + 1, '(', ')');
         if (closeParen !== -1) {
           const label = text.slice(i + 1, closeBracket);
           const rawHref = text
@@ -403,20 +423,9 @@ function renderInline(
             flushBuf();
             const k = `${keyPrefix}-a-${tokenIdx++}`;
             out.push(
-              <a
-                key={k}
-                href={rawHref}
-                className="md-link"
-                title={rawHref}
-                onClick={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  onOpenUrl(rawHref);
-                }}
-              >
+              <ExternalAnchor key={k} url={rawHref} onOpenUrl={onOpenUrl}>
                 {renderInline(label || rawHref, onOpenUrl, k, depth + 1)}
-                <ExternalLink size={11} className="md-link-icon" aria-hidden="true" />
-              </a>,
+              </ExternalAnchor>,
             );
             i = closeParen + 1;
             continue;
@@ -433,20 +442,13 @@ function renderInline(
         if (isSafeExternalUrl(candidate)) {
           flushBuf();
           out.push(
-            <a
+            <ExternalAnchor
               key={`${keyPrefix}-auto-${tokenIdx++}`}
-              href={candidate}
-              className="md-link"
-              title={candidate}
-              onClick={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                onOpenUrl(candidate);
-              }}
+              url={candidate}
+              onOpenUrl={onOpenUrl}
             >
               {candidate}
-              <ExternalLink size={11} className="md-link-icon" aria-hidden="true" />
-            </a>,
+            </ExternalAnchor>,
           );
           i = closeAngle + 1;
           continue;
@@ -469,20 +471,13 @@ function renderInline(
         if (isSafeExternalUrl(rawUrl)) {
           flushBuf();
           out.push(
-            <a
+            <ExternalAnchor
               key={`${keyPrefix}-bare-${tokenIdx++}`}
-              href={rawUrl}
-              className="md-link"
-              title={rawUrl}
-              onClick={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                onOpenUrl(rawUrl);
-              }}
+              url={rawUrl}
+              onOpenUrl={onOpenUrl}
             >
               {rawUrl}
-              <ExternalLink size={11} className="md-link-icon" aria-hidden="true" />
-            </a>,
+            </ExternalAnchor>,
           );
           i += rawUrl.length;
           continue;
@@ -577,34 +572,13 @@ function renderInline(
   return out;
 }
 
-function findMatchingBracket(text: string, openIdx: number): number {
+/** Index of the `close` that balances the `open` at `openIdx`, or -1. */
+function findClosing(text: string, openIdx: number, open: string, close: string): number {
   let depth = 0;
   for (let i = openIdx; i < text.length; i++) {
-    if (text[i] === '\\') {
-      i++;
-      continue;
-    }
-    if (text[i] === '[') depth++;
-    else if (text[i] === ']') {
-      depth--;
-      if (depth === 0) return i;
-    }
-  }
-  return -1;
-}
-
-function findMatchingParen(text: string, openIdx: number): number {
-  let depth = 0;
-  for (let i = openIdx; i < text.length; i++) {
-    if (text[i] === '\\') {
-      i++;
-      continue;
-    }
-    if (text[i] === '(') depth++;
-    else if (text[i] === ')') {
-      depth--;
-      if (depth === 0) return i;
-    }
+    if (text[i] === '\\') i++;
+    else if (text[i] === open) depth++;
+    else if (text[i] === close && --depth === 0) return i;
   }
   return -1;
 }

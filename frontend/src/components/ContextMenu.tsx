@@ -25,6 +25,7 @@ import {
   Unlink,
 } from 'lucide-react';
 import type { NodeLinkRole } from '../state/layoutEngine';
+import { relationshipArrow } from '../state/treeOps';
 import type { RelationshipDirection } from '../types/mindmap';
 
 export interface NodeContextMenuState {
@@ -32,7 +33,6 @@ export interface NodeContextMenuState {
   x: number;
   y: number;
   instanceId: string;
-  label: string;
   isRootBoundary: boolean;
   isMapRoot: boolean;
   hasChildren: boolean;
@@ -500,7 +500,7 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
         <div className="context-menu-header">
           <ArrowUpRight size={12} />
           <span>
-            {menu.fromLabel} → {menu.toLabel}
+            {menu.fromLabel} {relationshipArrow(menu.direction)} {menu.toLabel}
           </span>
         </div>
       )}

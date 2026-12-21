@@ -48,11 +48,12 @@ jobs:
         working-directory: frontend
         run: npm ci
 
-      - name: Lint and typecheck frontend
+      - name: Lint, typecheck, and test frontend
         working-directory: frontend
         run: |
           npm run lint
           npx tsc -b
+          npm test
 
   build-macos-dmg:
     name: Build macOS Universal DMG & Update Archive
