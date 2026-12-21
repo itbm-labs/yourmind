@@ -69,7 +69,6 @@ interface CanvasProps {
   onJumpToLinkedPeer: (instanceId: string) => void;
   onJumpToNode: (nodeId: string) => void;
   onOpenNodeDetails: (instanceId: string, section?: NodeDetailSection) => void;
-  viewportRef: React.RefObject<HTMLDivElement | null>;
 }
 
 interface DragState {
@@ -203,8 +202,8 @@ export const Canvas: React.FC<CanvasProps> = ({
   onJumpToLinkedPeer,
   onJumpToNode,
   onOpenNodeDetails,
-  viewportRef,
 }) => {
+  const viewportRef = useRef<HTMLDivElement | null>(null);
   const [isPanning, setIsPanning] = useState(false);
   const [hoveredLinkGroupId, setHoveredLinkGroupId] = useState<string | null>(null);
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
@@ -333,7 +332,7 @@ export const Canvas: React.FC<CanvasProps> = ({
         y: (clientY - rect.top - cam.y) / cam.zoom,
       };
     },
-    [viewportRef],
+    [],
   );
 
   // Track mouse movement during click-to-connect mode so a live preview arrow follows the cursor
@@ -412,7 +411,7 @@ export const Canvas: React.FC<CanvasProps> = ({
         }));
       }
     },
-    [onCameraChange, viewportRef],
+    [onCameraChange],
   );
 
   useEffect(() => {
@@ -420,7 +419,7 @@ export const Canvas: React.FC<CanvasProps> = ({
     if (!vp) return;
     vp.addEventListener('wheel', handleWheel, { passive: false });
     return () => vp.removeEventListener('wheel', handleWheel);
-  }, [handleWheel, viewportRef]);
+  }, [handleWheel]);
 
   // Global mousemove/mouseup/blur for panning, node drag-reparenting, connect-handle dragging, and curve bending
   useEffect(() => {
