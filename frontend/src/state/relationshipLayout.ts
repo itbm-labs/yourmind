@@ -6,11 +6,11 @@ import type {
   RelationshipDirection,
   RelationshipStyle,
 } from '../types/mindmap';
-import type { LayoutResult, PositionedNode } from './layoutEngine';
+import type { Bounds, LayoutResult, PositionedNode } from './layoutEngine';
 import { sanitiseHexColor } from './themes';
 import { buildNodeIndex, getPathToNode } from './treeOps';
 
-export type NodeFace = 'right' | 'left' | 'top' | 'bottom';
+type NodeFace = 'right' | 'left' | 'top' | 'bottom';
 
 export interface Point2D {
   x: number;
@@ -81,6 +81,7 @@ export interface RoutedRelationship {
   start: Point2D;
   end: Point2D;
   labelPos: Point2D;
+  /** Direction in which a positive `curveOffset` moves the line. */
   normal: Point2D;
 }
 
@@ -99,7 +100,7 @@ export interface RelationshipLayoutResult {
   items: RoutedRelationship[];
   countsByNodeId: Map<string, number>;
   chipsByNodeId: Map<string, PortalChipItem[]>;
-  bounds: { minX: number; minY: number; maxX: number; maxY: number } | null;
+  bounds: Bounds | null;
 }
 
 const FACES: NodeFace[] = ['right', 'left', 'top', 'bottom'];
@@ -449,7 +450,7 @@ function computeCorridorRoute(
       start,
       end,
       labelPos: { x: (start.x + end.x) / 2, y: railY },
-      normal: { x: 0, y: goBottom ? 1 : -1 },
+      normal: { x: 0, y: 1 },
     };
   }
 
@@ -478,7 +479,7 @@ function computeCorridorRoute(
       start,
       end,
       labelPos: { x: (start.x + end.x) / 2, y: railY },
-      normal: { x: 0, y: goTop ? -1 : 1 },
+      normal: { x: 0, y: 1 },
     };
   }
 
@@ -506,8 +507,20 @@ function computeCorridorRoute(
     start,
     end,
     labelPos: { x: railX, y: (start.y + end.y) / 2 },
-    normal: { x: bothLeft ? -1 : 1, y: 0 },
+    normal: { x: 1, y: 0 },
   };
+}
+
+/**
+ * Chooses the free side of a node for its connection chips: the outer side for
+ * leaves and collapsed branches, otherwise the side away from the children.
+ */
+export function getChipDockFace(node: PositionedNode, layout: LayoutType): NodeFace {
+  const isOuter = !node.hasChildren || node.collapsed;
+  if (layout === 'org-down') return isOuter ? 'bottom' : 'top';
+  if (layout === 'org-up') return isOuter ? 'top' : 'bottom';
+  if (!isOuter) return 'top';
+  return node.side === 'left' || layout === 'left-tree' ? 'left' : 'right';
 }
 
 /**
@@ -567,16 +580,7 @@ export function computeRoutedRelationships(
   const nodeIndex = buildNodeIndex(fullRoot);
 
   interface ResolvedPair {
-    rel: NodeRelationship;
-    fromNode: PositionedNode;
-    toNode: PositionedNode;
-    fromCollapsed: boolean;
-    toCollapsed: boolean;
-    fromOriginalLabel: string;
-    toOriginalLabel: string;
-    fromColor: string;
-    toColor: string;
-    direction: RelationshipDirection;
+    route: Omit<RoutedRelationship, 'path' | 'start' | 'end' | 'labelPos' | 'normal'>;
     startClearance: number;
     endClearance: number;
   }
@@ -600,16 +604,18 @@ export function computeRoutedRelationships(
     const endClearance = direction === 'forward' || direction === 'both' ? 5 : 2;
 
     resolved.push({
-      rel,
-      fromNode: fromRes.node,
-      toNode: toRes.node,
-      fromCollapsed: fromRes.collapsed,
-      toCollapsed: toRes.collapsed,
-      fromOriginalLabel: fromRes.originalLabel,
-      toOriginalLabel: toRes.originalLabel,
-      fromColor,
-      toColor,
-      direction,
+      route: {
+        rel,
+        fromNode: fromRes.node,
+        toNode: toRes.node,
+        fromCollapsed: fromRes.collapsed,
+        toCollapsed: toRes.collapsed,
+        fromOriginalLabel: fromRes.originalLabel,
+        toOriginalLabel: toRes.originalLabel,
+        fromColor,
+        toColor,
+        direction,
+      },
       startClearance,
       endClearance,
     });
@@ -683,39 +689,30 @@ export function computeRoutedRelationships(
       const sideBucket =
         layout === 'org-down' || layout === 'org-up'
           ? 'org'
-          : pair.fromNode.side === 'left' && pair.toNode.side === 'left'
+          : pair.route.fromNode.side === 'left' && pair.route.toNode.side === 'left'
             ? 'left'
-            : pair.fromNode.side !== pair.toNode.side && layout === 'mindmap'
+            : pair.route.fromNode.side !== pair.route.toNode.side && layout === 'mindmap'
               ? 'cross'
               : 'right';
       const laneIdx = laneCounter.get(sideBucket) ?? 0;
       laneCounter.set(sideBucket, laneIdx + 1);
 
       const routed = computeCorridorRoute(
-        pair.fromNode,
-        pair.toNode,
+        pair.route.fromNode,
+        pair.route.toNode,
         obstacles,
         layoutResult.bounds,
         layout,
         laneIdx,
         pair.startClearance,
         pair.endClearance,
-        pair.rel.curveOffset ?? 0,
+        pair.route.rel.curveOffset ?? 0,
       );
       includePoint(routed.start.x, routed.start.y, 12, 12);
       includePoint(routed.end.x, routed.end.y, 12, 12);
-      includePoint(routed.labelPos.x, routed.labelPos.y, pair.rel.label ? 64 : 20, 20);
+      includePoint(routed.labelPos.x, routed.labelPos.y, pair.route.rel.label ? 64 : 20, 20);
       items.push({
-        rel: pair.rel,
-        fromNode: pair.fromNode,
-        toNode: pair.toNode,
-        fromCollapsed: pair.fromCollapsed,
-        toCollapsed: pair.toCollapsed,
-        fromOriginalLabel: pair.fromOriginalLabel,
-        toOriginalLabel: pair.toOriginalLabel,
-        fromColor: pair.fromColor,
-        toColor: pair.toColor,
-        direction: pair.direction,
+        ...pair.route,
         ...routed,
       });
     }
@@ -727,13 +724,13 @@ export function computeRoutedRelationships(
   // Pass 1: select optimal faces for every pair
   const chosenFaces = resolved.map((pair) =>
     selectBestArcFaces(
-      pair.fromNode,
-      pair.toNode,
+      pair.route.fromNode,
+      pair.route.toNode,
       obstacles,
       layout,
       pair.startClearance,
       pair.endClearance,
-      pair.rel.curveOffset ?? 0,
+      pair.route.rel.curveOffset ?? 0,
     ),
   );
 
@@ -741,8 +738,8 @@ export function computeRoutedRelationships(
   const faceTotals = new Map<string, number>();
   const faceUsed = new Map<string, number>();
   chosenFaces.forEach((cand, idx) => {
-    const k1 = `${resolved[idx].fromNode.id}:${cand.fromFace}`;
-    const k2 = `${resolved[idx].toNode.id}:${cand.toFace}`;
+    const k1 = `${resolved[idx].route.fromNode.id}:${cand.fromFace}`;
+    const k2 = `${resolved[idx].route.toNode.id}:${cand.toFace}`;
     faceTotals.set(k1, (faceTotals.get(k1) ?? 0) + 1);
     faceTotals.set(k2, (faceTotals.get(k2) ?? 0) + 1);
   });
@@ -759,19 +756,19 @@ export function computeRoutedRelationships(
   for (let i = 0; i < resolved.length; i++) {
     const pair = resolved[i];
     const cand = chosenFaces[i];
-    const sShift = nextSlotShift(pair.fromNode.id, cand.fromFace);
-    const eShift = nextSlotShift(pair.toNode.id, cand.toFace);
-    const p0 = getFacePoint(pair.fromNode, cand.fromFace, pair.startClearance, sShift);
-    const p3 = getFacePoint(pair.toNode, cand.toFace, pair.endClearance, eShift);
+    const sShift = nextSlotShift(pair.route.fromNode.id, cand.fromFace);
+    const eShift = nextSlotShift(pair.route.toNode.id, cand.toFace);
+    const p0 = getFacePoint(pair.route.fromNode, cand.fromFace, pair.startClearance, sShift);
+    const p3 = getFacePoint(pair.route.toNode, cand.toFace, pair.endClearance, eShift);
     const { c1, c2 } = buildCubicControlPoints(
-      pair.fromNode,
-      pair.toNode,
+      pair.route.fromNode,
+      pair.route.toNode,
       cand.fromFace,
       cand.toFace,
       p0,
       p3,
       obstacles,
-      pair.rel.curveOffset ?? 0,
+      pair.route.rel.curveOffset ?? 0,
     );
     const path = `M ${p0.x.toFixed(1)} ${p0.y.toFixed(1)} C ${c1.x.toFixed(1)} ${c1.y.toFixed(1)}, ${c2.x.toFixed(1)} ${c2.y.toFixed(1)}, ${p3.x.toFixed(1)} ${p3.y.toFixed(1)}`;
     const mid = evalCubic(p0, c1, c2, p3, 0.5);
@@ -786,22 +783,13 @@ export function computeRoutedRelationships(
     if (style !== 'chips') {
       includePoint(p0.x, p0.y, 10, 10);
       includePoint(q1.x, q1.y, 12, 12);
-      includePoint(mid.x, mid.y, pair.rel.label ? 64 : 18, 20);
+      includePoint(mid.x, mid.y, pair.route.rel.label ? 64 : 18, 20);
       includePoint(q3.x, q3.y, 12, 12);
       includePoint(p3.x, p3.y, 10, 10);
     }
 
     items.push({
-      rel: pair.rel,
-      fromNode: pair.fromNode,
-      toNode: pair.toNode,
-      fromCollapsed: pair.fromCollapsed,
-      toCollapsed: pair.toCollapsed,
-      fromOriginalLabel: pair.fromOriginalLabel,
-      toOriginalLabel: pair.toOriginalLabel,
-      fromColor: pair.fromColor,
-      toColor: pair.toColor,
-      direction: pair.direction,
+      ...pair.route,
       path,
       start: p0,
       end: p3,
@@ -819,17 +807,11 @@ export function computeRoutedRelationships(
         Math.max(...chips.map((c) => c.partnerLabel.length), 6),
       );
       const chipWidth = Math.round(30 + maxLabelChars * 6.4);
-      if (host.hasChildren) {
-        includePoint(host.cx, host.y + host.h + 26, chipWidth / 2, 12);
-      } else if (layout === 'org-down') {
-        includePoint(host.cx, host.y + host.h + 24, chipWidth / 2, 12);
-      } else if (layout === 'org-up') {
-        includePoint(host.cx, host.y - 24, chipWidth / 2, 12);
-      } else if (host.side === 'left' || layout === 'left-tree') {
-        includePoint(host.x - 10 - chipWidth, host.cy, 8, 16);
-      } else {
-        includePoint(host.x + host.w + 10 + chipWidth, host.cy, 8, 16);
-      }
+      const face = getChipDockFace(host, layout);
+      const dockY = face === 'top' ? host.y - 24 : host.y + host.h + 24;
+      if (face === 'left') includePoint(host.x - 10 - chipWidth, host.cy, 8, 16);
+      else if (face === 'right') includePoint(host.x + host.w + 10 + chipWidth, host.cy, 8, 16);
+      else includePoint(host.cx, dockY, chipWidth / 2, 12);
     }
   }
 

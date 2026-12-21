@@ -9,10 +9,9 @@ import type {
   NodeRelationship,
   NodeShape,
   RelationshipDirection,
-  RelationshipStyle,
   ThemeId,
 } from '../types/mindmap';
-import { computeLayout } from './layoutEngine';
+import { computeLayout, unionBounds } from './layoutEngine';
 import {
   VALID_RELATIONSHIP_STYLES,
   computeRoutedRelationships,
@@ -24,7 +23,13 @@ import {
   getFontCssStack,
   sanitiseHexColor,
 } from './themes';
-import { buildNodeIndex, generateNodeId, generateRelationshipId, sanitiseLinksInTree } from './treeOps';
+import {
+  generateDetailId,
+  generateMapId,
+  generateNodeId,
+  generateRelationshipId,
+} from './ids';
+import { buildNodeIndex, relationshipArrow, sanitiseLinksInTree } from './treeOps';
 
 const MAX_IMPORT_DEPTH = 256;
 const MAX_IMPORT_NODES = 25_000;
@@ -61,19 +66,6 @@ const VALID_FONTS = new Set<FontFamily>(['inter', 'serif', 'mono']);
 const VALID_BACKGROUNDS = new Set<CanvasBackground>(['dots', 'grid', 'plain']);
 const VALID_SHAPES = new Set<NodeShape>(['auto', 'pill', 'round', 'box', 'text']);
 
-function generateMapId(): string {
-  const c = typeof globalThis !== 'undefined' ? globalThis.crypto : undefined;
-  if (c && typeof c.randomUUID === 'function') {
-    return `map_${c.randomUUID()}`;
-  }
-  if (c && typeof c.getRandomValues === 'function') {
-    const bytes = new Uint8Array(16);
-    c.getRandomValues(bytes);
-    return 'map_' + Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-  }
-  return `map_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
-}
-
 function isInvalidXmlCharCode(code: number): boolean {
   return (
     code <= 0x08 ||
@@ -86,18 +78,7 @@ function isInvalidXmlCharCode(code: number): boolean {
 }
 
 function stripInvalidXmlChars(str: string): string {
-  for (let i = 0; i < str.length; i++) {
-    if (isInvalidXmlCharCode(str.charCodeAt(i))) {
-      let out = str.slice(0, i);
-      for (let j = i + 1; j < str.length; j++) {
-        if (!isInvalidXmlCharCode(str.charCodeAt(j))) {
-          out += str[j];
-        }
-      }
-      return out;
-    }
-  }
-  return str;
+  return Array.from(str, (c) => (isInvalidXmlCharCode(c.charCodeAt(0)) ? '' : c)).join('');
 }
 
 function escapeXml(str: string): string {
@@ -113,7 +94,7 @@ function escapeNum(n: number): string {
   return escapeXml(String(Number.isFinite(n) ? n : 0));
 }
 
-export interface ExportVisualOptions {
+interface ExportVisualOptions {
   dark: boolean;
   transparent: boolean;
   scale?: number;
@@ -133,17 +114,7 @@ function buildStandaloneSvgWithMetrics(
     relStyle,
   );
 
-  // Expand SVG bounds to encompass any outer corridor rails or wide relationship arcs/labels
-  let minX = layout.bounds.minX;
-  let minY = layout.bounds.minY;
-  let maxX = layout.bounds.maxX;
-  let maxY = layout.bounds.maxY;
-  if (relLayout.bounds) {
-    minX = Math.min(minX, relLayout.bounds.minX);
-    minY = Math.min(minY, relLayout.bounds.minY);
-    maxX = Math.max(maxX, relLayout.bounds.maxX);
-    maxY = Math.max(maxY, relLayout.bounds.maxY);
-  }
+  let { minX, minY, maxX, maxY } = unionBounds(layout.bounds, relLayout.bounds);
   for (const item of relLayout.items) {
     const labelHalfW = item.rel.label ? Math.max(36, item.rel.label.length * 4 + 14) : 16;
     minX = Math.min(minX, item.start.x - 12, item.end.x - 12, item.labelPos.x - labelHalfW);
@@ -313,11 +284,11 @@ function buildStandaloneSvgWithMetrics(
  * Generates a standalone vector SVG document of the mind map suitable for
  * saving directly as .svg or rasterising onto a canvas for crisp PNG export.
  */
-export function buildStandaloneSvg(map: MindMap, options: ExportVisualOptions): string {
+function buildStandaloneSvg(map: MindMap, options: ExportVisualOptions): string {
   return buildStandaloneSvgWithMetrics(map, options).svg;
 }
 
-export function triggerFileDownload(blob: Blob, fileName: string): void {
+function triggerFileDownload(blob: Blob, fileName: string): void {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -485,15 +456,7 @@ export function exportAsMarkdown(map: MindMap): void {
           (index.get(rel.fromId)?.text || 'Untitled').replace(/\n+/g, ' ').trim() || 'Untitled';
         const toText =
           (index.get(rel.toId)?.text || 'Untitled').replace(/\n+/g, ' ').trim() || 'Untitled';
-        const arrow =
-          rel.direction === 'both'
-            ? '↔'
-            : rel.direction === 'backward'
-              ? '←'
-              : rel.direction === 'none'
-                ? '—'
-                : '→';
-        const labelSuffix = rel.label?.trim() ? ` *(${rel.label.trim()})*` : '';
+        const arrow = relationshipArrow(rel.direction);        const labelSuffix = rel.label?.trim() ? ` *(${rel.label.trim()})*` : '';
         lines.push(`- **${fromText}** ${arrow} **${toText}**${labelSuffix}`);
       }
     }
@@ -686,7 +649,7 @@ function normaliseNodeLinks(raw: unknown): MindNode['links'] {
     if (!isSafeExternalUrl(rawUrl)) continue;
     let id = typeof rec.id === 'string' ? stripAsciiControlChars(rec.id).trim() : '';
     if (!id || seen.has(id)) {
-      id = `lnk_${generateNodeId().slice(2, 14)}`;
+      id = generateDetailId('lnk');
     }
     seen.add(id);
     const title =
@@ -710,7 +673,7 @@ function normaliseNodeAttachments(raw: unknown): MindNode['attachments'] {
     if (!isSafeAttachmentRelPath(rawPath)) continue;
     let id = typeof rec.id === 'string' ? stripAsciiControlChars(rec.id).trim() : '';
     if (!id || seen.has(id)) {
-      id = `att_${generateNodeId().slice(2, 14)}`;
+      id = generateDetailId('att');
     }
     seen.add(id);
     const fallbackName = rawPath.slice(rawPath.lastIndexOf('/') + 1);
@@ -740,42 +703,22 @@ function normaliseNodeAttachments(raw: unknown): MindNode['attachments'] {
   return out.length > 0 ? out : undefined;
 }
 
+function oneOf<T extends string>(value: unknown, allowed: ReadonlySet<T>, fallback: T): T {
+  return allowed.has(value as T) ? (value as T) : fallback;
+}
+
 function normaliseSettings(raw: unknown): MapSettings {
   const src =
     raw && typeof raw === 'object' && !Array.isArray(raw)
       ? (raw as Record<string, unknown>)
       : {};
 
-  const layout: LayoutType =
-    typeof src.layout === 'string' && VALID_LAYOUTS.has(src.layout as LayoutType)
-      ? (src.layout as LayoutType)
-      : 'mindmap';
-
-  const lineStyle: LineStyle =
-    typeof src.lineStyle === 'string' && VALID_LINE_STYLES.has(src.lineStyle as LineStyle)
-      ? (src.lineStyle as LineStyle)
-      : 'curved';
-
-  const relationshipStyle: RelationshipStyle =
-    typeof src.relationshipStyle === 'string' &&
-    VALID_RELATIONSHIP_STYLES.has(src.relationshipStyle as RelationshipStyle)
-      ? (src.relationshipStyle as RelationshipStyle)
-      : 'ghost';
-
-  const theme: ThemeId =
-    typeof src.theme === 'string' && VALID_THEMES.has(src.theme as ThemeId)
-      ? (src.theme as ThemeId)
-      : 'mint';
-
-  const font: FontFamily =
-    typeof src.font === 'string' && VALID_FONTS.has(src.font as FontFamily)
-      ? (src.font as FontFamily)
-      : 'inter';
-
-  const background: CanvasBackground =
-    typeof src.background === 'string' && VALID_BACKGROUNDS.has(src.background as CanvasBackground)
-      ? (src.background as CanvasBackground)
-      : 'dots';
+  const layout = oneOf(src.layout, VALID_LAYOUTS, 'mindmap');
+  const lineStyle = oneOf(src.lineStyle, VALID_LINE_STYLES, 'curved');
+  const relationshipStyle = oneOf(src.relationshipStyle, VALID_RELATIONSHIP_STYLES, 'ghost');
+  const theme = oneOf(src.theme, VALID_THEMES, 'mint');
+  const font = oneOf(src.font, VALID_FONTS, 'inter');
+  const background = oneOf(src.background, VALID_BACKGROUNDS, 'dots');
 
   let customPalette: string[] | undefined;
   if (Array.isArray(src.customPalette) && src.customPalette.length > 0) {
@@ -819,19 +762,12 @@ function normaliseRelationships(raw: unknown, root: MindNode): NodeRelationship[
     let id = typeof rec.id === 'string' ? stripAsciiControlChars(rec.id).trim() : '';
     if (!id || seen.has(id)) {
       id = generateRelationshipId();
-      while (seen.has(id)) {
-        id = generateRelationshipId();
-      }
     }
     seen.add(id);
 
     const rawLabel =
       typeof rec.label === 'string' ? stripAsciiControlChars(rec.label).trim().slice(0, 160) : '';
-    const direction: RelationshipDirection =
-      typeof rec.direction === 'string' &&
-      VALID_RELATIONSHIP_DIRECTIONS.has(rec.direction as RelationshipDirection)
-        ? (rec.direction as RelationshipDirection)
-        : 'forward';
+    const direction = oneOf(rec.direction, VALID_RELATIONSHIP_DIRECTIONS, 'forward');
     const color = sanitiseHexColor(rec.color);
     const curveOffset =
       typeof rec.curveOffset === 'number' && Number.isFinite(rec.curveOffset)
@@ -902,10 +838,7 @@ export function normaliseMindMap(raw: unknown, fallbackTitle = 'Untitled map'): 
     const attachments = normaliseNodeAttachments(rec.attachments);
     const side = rec.side === 'left' || rec.side === 'right' ? rec.side : undefined;
     const color = sanitiseHexColor(rec.color);
-    const shape =
-      typeof rec.shape === 'string' && VALID_SHAPES.has(rec.shape as NodeShape)
-        ? (rec.shape as NodeShape)
-        : undefined;
+    const shape = VALID_SHAPES.has(rec.shape as NodeShape) ? (rec.shape as NodeShape) : undefined;
     const collapsed = rec.collapsed === true ? true : undefined;
     const rawLinkTo = typeof rec.linkTo === 'string' ? rec.linkTo.trim() : '';
     const linkTo = depth > 0 && rawLinkTo && !rawLinkTo.includes('::') ? rawLinkTo : undefined;
@@ -987,20 +920,7 @@ export function parseJsonToMap(raw: string, fallbackTitle: string): MindMap {
 }
 
 function stripAsciiControlChars(str: string): string {
-  for (let i = 0; i < str.length; i++) {
-    const code = str.charCodeAt(i);
-    if (code <= 0x1f || code === 0x7f) {
-      let out = str.slice(0, i);
-      for (let j = i + 1; j < str.length; j++) {
-        const c = str.charCodeAt(j);
-        if (c > 0x1f && c !== 0x7f) {
-          out += str[j];
-        }
-      }
-      return out;
-    }
-  }
-  return str;
+  return Array.from(str, (c) => (hasAsciiControlChar(c) ? '' : c)).join('');
 }
 
 function safeFilename(title: unknown): string {

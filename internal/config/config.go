@@ -65,7 +65,7 @@ func (s *Store) load() error {
 		}
 		return fmt.Errorf("read config: %w", err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	info, err := f.Stat()
 	if err != nil {

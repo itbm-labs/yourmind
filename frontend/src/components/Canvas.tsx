@@ -12,22 +12,18 @@ import {
   X,
 } from 'lucide-react';
 import type { MindMap, MindNode, NodeDetailSection } from '../types/mindmap';
+import { zoomCameraAt, type CameraState } from '../state/camera';
 import type { LayoutResult, PositionedNode } from '../state/layoutEngine';
 import {
   buildPreviewConnectionPath,
   computeRoutedRelationships,
+  getChipDockFace,
   resolveRelationshipStyle,
   type Point2D,
   type RoutedRelationship,
 } from '../state/relationshipLayout';
 import { getContrastTextColor, getFontCssStack } from '../state/themes';
 import { getPathToNode, isDescendant } from '../state/treeOps';
-
-export interface CameraState {
-  x: number; // screen X of world origin (0,0)
-  y: number; // screen Y of world origin (0,0)
-  zoom: number;
-}
 
 interface CanvasProps {
   map: MindMap;
@@ -40,7 +36,6 @@ interface CanvasProps {
   editingId: string | null;
   editingDraft: string;
   editingSelectAll?: boolean;
-  isNewEditingNode: boolean;
   editingRelationshipId: string | null;
   editingRelationshipDraft: string;
   editingRelationshipSelectAll?: boolean;
@@ -133,6 +128,35 @@ function getCollapseBadgePosition(
     return { left: -11, top: '50%', transform: 'translateY(-50%)' };
   }
   return { right: -11, top: '50%', transform: 'translateY(-50%)' };
+}
+
+/** Elements on the canvas that handle their own clicks instead of panning it. */
+const CANVAS_ITEMS =
+  '.mind-node, .focus-pill, .find-pill, .connect-pill, .rel-hit-target, .rel-label-pill, .rel-label-input-wrap, .rel-curve-handle, .portal-chip, .node-connect-handle';
+
+/** Buttons drawn on a node that must not select, drag, or edit it. */
+const NODE_CONTROLS =
+  '.collapse-badge, .link-badge, .node-detail-icons, .node-connect-handle, .rel-spotlight-pip';
+
+function isInside(e: React.MouseEvent, selector: string): boolean {
+  return (e.target as HTMLElement).closest(selector) !== null;
+}
+
+/** First node whose box, grown by `margin`, contains `point` and which `accept` allows. */
+function findNodeAt(
+  nodes: PositionedNode[],
+  point: Point2D,
+  margin: number,
+  accept: (node: PositionedNode) => boolean,
+): PositionedNode | undefined {
+  return nodes.find(
+    (n) =>
+      point.x >= n.x - margin &&
+      point.x <= n.x + n.w + margin &&
+      point.y >= n.y - margin &&
+      point.y <= n.y + n.h + margin &&
+      accept(n),
+  );
 }
 
 export const Canvas: React.FC<CanvasProps> = ({
@@ -319,22 +343,14 @@ export const Canvas: React.FC<CanvasProps> = ({
       const world = screenToWorld(e.clientX, e.clientY);
       if (!world) return;
       const layout = layoutResultRef.current;
-      const sourceNode = layout.nodeMap.get(connectingFromId);
-      let hitId: string | null = null;
-      for (const candidate of layout.nodes) {
-        if (candidate.id === connectingFromId) continue;
-        if (sourceNode && candidate.realNodeId === sourceNode.realNodeId) continue;
-        if (
-          world.x >= candidate.x - 8 &&
-          world.x <= candidate.x + candidate.w + 8 &&
-          world.y >= candidate.y - 8 &&
-          world.y <= candidate.y + candidate.h + 8
-        ) {
-          hitId = candidate.id;
-          break;
-        }
-      }
-      setConnectPreview({ fromId: connectingFromId, world, hoverTargetId: hitId });
+      const sourceRealId = layout.nodeMap.get(connectingFromId)?.realNodeId;
+      const hit = findNodeAt(
+        layout.nodes,
+        world,
+        8,
+        (n) => n.id !== connectingFromId && n.realNodeId !== sourceRealId,
+      );
+      setConnectPreview({ fromId: connectingFromId, world, hoverTargetId: hit?.id ?? null });
     };
     window.addEventListener('mousemove', handleMove);
     return () => {
@@ -346,13 +362,7 @@ export const Canvas: React.FC<CanvasProps> = ({
   // Background pan handler
   const handleViewportMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
     if (e.button !== 0 && e.button !== 1) return;
-    if (
-      (e.target as HTMLElement).closest(
-        '.mind-node, .focus-pill, .find-pill, .connect-pill, .rel-hit-target, .rel-label-pill, .rel-label-input-wrap, .rel-curve-handle, .portal-chip, .node-connect-handle',
-      )
-    ) {
-      return;
-    }
+    if (isInside(e, CANVAS_ITEMS)) return;
 
     if (connectingFromId) {
       onCancelConnect();
@@ -393,15 +403,7 @@ export const Canvas: React.FC<CanvasProps> = ({
         const factor = Math.exp(-e.deltaY * 0.0028);
         const mx = e.clientX - rect.left;
         const my = e.clientY - rect.top;
-        onCameraChange((prev) => {
-          const nextZoom = Math.min(2.6, Math.max(0.25, prev.zoom * factor));
-          const ratio = nextZoom / prev.zoom;
-          return {
-            zoom: nextZoom,
-            x: mx - (mx - prev.x) * ratio,
-            y: my - (my - prev.y) * ratio,
-          };
-        });
+        onCameraChange((prev) => zoomCameraAt(prev, prev.zoom * factor, mx, my));
       } else {
         onCameraChange((prev) => ({
           ...prev,
@@ -438,38 +440,26 @@ export const Canvas: React.FC<CanvasProps> = ({
       }
 
       const curConnect = connectDragRef.current;
-      if (curConnect && viewportRef.current) {
+      const world = screenToWorld(e.clientX, e.clientY);
+      if (curConnect && world) {
         const dist = Math.hypot(
           e.clientX - curConnect.startClientX,
           e.clientY - curConnect.startClientY,
         );
         const active = curConnect.active || dist > 6;
-        const rect = viewportRef.current.getBoundingClientRect();
-        const cam = cameraRef.current;
-        const wx = (e.clientX - rect.left - cam.x) / cam.zoom;
-        const wy = (e.clientY - rect.top - cam.y) / cam.zoom;
-        let targetNodeId: string | null = null;
-        if (active) {
-          const layout = layoutResultRef.current;
-          for (const candidate of layout.nodes) {
-            if (candidate.id === curConnect.fromNodeId) continue;
-            if (candidate.realNodeId === curConnect.fromRealNodeId) continue;
-            if (
-              wx >= candidate.x - 10 &&
-              wx <= candidate.x + candidate.w + 10 &&
-              wy >= candidate.y - 10 &&
-              wy <= candidate.y + candidate.h + 10
-            ) {
-              targetNodeId = candidate.id;
-              break;
-            }
-          }
-        }
+        const target = active
+          ? findNodeAt(
+              layoutResultRef.current.nodes,
+              world,
+              10,
+              (n) => n.id !== curConnect.fromNodeId && n.realNodeId !== curConnect.fromRealNodeId,
+            )
+          : undefined;
         const nextConnect: ConnectDragState = {
           ...curConnect,
           active,
-          cursorWorld: { x: wx, y: wy },
-          targetNodeId,
+          cursorWorld: world,
+          targetNodeId: target?.id ?? null,
         };
         connectDragRef.current = nextConnect;
         setConnectDrag(nextConnect);
@@ -503,38 +493,24 @@ export const Canvas: React.FC<CanvasProps> = ({
       if (currentDrag) {
         const dist = Math.hypot(e.clientX - currentDrag.startX, e.clientY - currentDrag.startY);
         const active = currentDrag.active || dist > 8;
-        let dropTargetId: string | null = null;
-
-        if (active && viewportRef.current) {
-          const rect = viewportRef.current.getBoundingClientRect();
-          const cam = cameraRef.current;
+        let dropTarget: PositionedNode | undefined;
+        if (active && world) {
           const layout = layoutResultRef.current;
-          const wx = (e.clientX - rect.left - cam.x) / cam.zoom;
-          const wy = (e.clientY - rect.top - cam.y) / cam.zoom;
-          const draggedPos = layout.nodeMap.get(currentDrag.nodeId);
-          const draggedNode = draggedPos?.node;
-
-          for (const candidate of layout.nodes) {
-            if (candidate.id === currentDrag.nodeId) continue;
-            if (candidate.realNodeId === currentDrag.realNodeId) continue;
-            if (candidate.canonicalId === currentDrag.realNodeId) continue;
-            if (
-              draggedNode &&
-              (isDescendant(draggedNode, candidate.realNodeId) ||
-                isDescendant(draggedNode, candidate.canonicalId))
-            ) {
-              continue;
-            }
-            if (
-              wx >= candidate.x - 10 &&
-              wx <= candidate.x + candidate.w + 10 &&
-              wy >= candidate.y - 10 &&
-              wy <= candidate.y + candidate.h + 10
-            ) {
-              dropTargetId = candidate.id;
-              break;
-            }
-          }
+          const draggedNode = layout.nodeMap.get(currentDrag.nodeId)?.node;
+          dropTarget = findNodeAt(
+            layout.nodes,
+            world,
+            10,
+            (n) =>
+              n.id !== currentDrag.nodeId &&
+              n.realNodeId !== currentDrag.realNodeId &&
+              n.canonicalId !== currentDrag.realNodeId &&
+              !(
+                draggedNode &&
+                (isDescendant(draggedNode, n.realNodeId) ||
+                  isDescendant(draggedNode, n.canonicalId))
+              ),
+          );
         }
 
         const nextDrag: DragState = {
@@ -542,7 +518,7 @@ export const Canvas: React.FC<CanvasProps> = ({
           curX: e.clientX,
           curY: e.clientY,
           active,
-          dropTargetId,
+          dropTargetId: dropTarget?.id ?? null,
         };
         dragStateRef.current = nextDrag;
         setDragState(nextDrag);
@@ -620,7 +596,7 @@ export const Canvas: React.FC<CanvasProps> = ({
       window.removeEventListener('mouseup', handleUp);
       window.removeEventListener('blur', handleWindowBlur);
     };
-  }, [isPanning, isDragging, isConnectDragging, isCurveDragging, onCameraChange, viewportRef]);
+  }, [isPanning, isDragging, isConnectDragging, isCurveDragging, onCameraChange, screenToWorld]);
 
   const matchSet = useMemo(() => new Set(findMatches), [findMatches]);
 
@@ -890,62 +866,36 @@ export const Canvas: React.FC<CanvasProps> = ({
   );
 
   const getPortalDockStyle = (n: PositionedNode): React.CSSProperties => {
-    const layout = map.settings.layout;
-    if (layout === 'org-down') {
-      if (!n.hasChildren || n.collapsed) {
-        return {
-          left: n.cx,
-          top: n.y + n.h + 7,
-          transform: 'translateX(-50%)',
-          justifyContent: 'center',
-        };
-      }
-      return {
-        left: n.cx,
-        top: n.y - 7,
-        transform: 'translate(-50%, -100%)',
-        justifyContent: 'center',
-      };
-    }
-    if (layout === 'org-up') {
-      if (!n.hasChildren || n.collapsed) {
+    switch (getChipDockFace(n, map.settings.layout)) {
+      case 'top':
         return {
           left: n.cx,
           top: n.y - 7,
           transform: 'translate(-50%, -100%)',
           justifyContent: 'center',
         };
-      }
-      return {
-        left: n.cx,
-        top: n.y + n.h + 7,
-        transform: 'translateX(-50%)',
-        justifyContent: 'center',
-      };
-    }
-    // Horizontal layouts: dock leaves cleanly on their outer side, non-leaves cleanly above
-    if (!n.hasChildren || n.collapsed) {
-      if (n.side === 'left' || layout === 'left-tree') {
+      case 'bottom':
+        return {
+          left: n.cx,
+          top: n.y + n.h + 7,
+          transform: 'translateX(-50%)',
+          justifyContent: 'center',
+        };
+      case 'left':
         return {
           left: n.x - 8,
           top: n.cy,
           transform: 'translate(-100%, -50%)',
           justifyContent: 'flex-end',
         };
-      }
-      return {
-        left: n.x + n.w + 8,
-        top: n.cy,
-        transform: 'translateY(-50%)',
-        justifyContent: 'flex-start',
-      };
+      default:
+        return {
+          left: n.x + n.w + 8,
+          top: n.cy,
+          transform: 'translateY(-50%)',
+          justifyContent: 'flex-start',
+        };
     }
-    return {
-      left: n.cx,
-      top: n.y - 7,
-      transform: 'translate(-50%, -100%)',
-      justifyContent: 'center',
-    };
   };
 
   return (
@@ -960,13 +910,7 @@ export const Canvas: React.FC<CanvasProps> = ({
       }}
       onMouseDown={handleViewportMouseDown}
       onContextMenu={(e) => {
-        if (
-          (e.target as HTMLElement).closest(
-            '.mind-node, .focus-pill, .find-pill, .connect-pill, .rel-hit-target, .rel-label-pill, .rel-label-input-wrap, .portal-chip',
-          )
-        ) {
-          return;
-        }
+        if (isInside(e, CANVAS_ITEMS)) return;
         e.preventDefault();
         onCanvasContextMenu(e);
       }}
@@ -1267,26 +1211,14 @@ export const Canvas: React.FC<CanvasProps> = ({
               }}
               onContextMenu={(e) => {
                 if (isEditing) return;
-                if (
-                  (e.target as HTMLElement).closest(
-                    '.collapse-badge, .link-badge, .node-detail-icons, .node-connect-handle, .rel-spotlight-pip',
-                  )
-                ) {
-                  return;
-                }
+                if (isInside(e, NODE_CONTROLS)) return;
                 e.preventDefault();
                 e.stopPropagation();
                 onNodeContextMenu(e, n);
               }}
               onMouseDown={(e) => {
                 if (e.button !== 0) return;
-                if (
-                  (e.target as HTMLElement).closest(
-                    '.collapse-badge, .link-badge, .node-detail-icons, .node-connect-handle, .rel-spotlight-pip',
-                  )
-                ) {
-                  return;
-                }
+                if (isInside(e, NODE_CONTROLS)) return;
                 if (isEditing) return;
 
                 e.stopPropagation();
@@ -1334,13 +1266,7 @@ export const Canvas: React.FC<CanvasProps> = ({
               }}
               onDoubleClick={(e) => {
                 if (isEditing || connectingFromId) return;
-                if (
-                  (e.target as HTMLElement).closest(
-                    '.collapse-badge, .link-badge, .node-detail-icons, .node-connect-handle, .rel-spotlight-pip',
-                  )
-                ) {
-                  return;
-                }
+                if (isInside(e, NODE_CONTROLS)) return;
                 e.stopPropagation();
                 onStartEdit(n.id);
               }}

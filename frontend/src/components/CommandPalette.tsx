@@ -21,7 +21,8 @@ import {
 import type { LayoutType, RelationshipStyle, ThemeId, TreeEntry } from '../types/mindmap';
 import { RELATIONSHIP_STYLE_OPTIONS } from '../state/relationshipLayout';
 import { COLOR_THEMES } from '../state/themes';
-import { LAYOUT_OPTIONS, LayoutIconSvg } from './TopBar';
+import { LAYOUT_OPTIONS } from '../state/layoutOptions';
+import { LayoutIconSvg } from './LayoutIconSvg';
 
 interface PaletteAction {
   id: string;

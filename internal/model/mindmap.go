@@ -1,3 +1,4 @@
+// Package model defines the data types shared by the vault service, the updater, and the frontend.
 package model
 
 // MapFileSuffix is the canonical file extension for YourMind map files inside a vault.
