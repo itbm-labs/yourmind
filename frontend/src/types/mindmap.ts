@@ -138,12 +138,23 @@ export type UpdateState =
   | 'ready'
   | 'error';
 
+export interface ReleaseNote {
+  version: string;
+  name?: string;
+  /** Markdown */
+  notes?: string;
+  publishedAt?: string;
+  url?: string;
+}
+
 export interface UpdateStatus {
   state: UpdateState;
   currentVersion: string;
   latestVersion?: string;
   releaseName?: string;
-  releaseNotes?: string;
+  /** Every release after currentVersion, newest first. */
+  releases?: ReleaseNote[];
+  releasesIncomplete?: boolean;
   publishedAt?: string;
   releaseUrl?: string;
   assetName?: string;

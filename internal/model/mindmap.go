@@ -138,23 +138,35 @@ type AppState struct {
 	SkippedVersion   string      `json:"skippedVersion,omitempty"`
 }
 
+// ReleaseNote describes the changes in one published release.
+type ReleaseNote struct {
+	Version     string `json:"version"`
+	Name        string `json:"name,omitempty"`
+	Notes       string `json:"notes,omitempty"` // Markdown
+	PublishedAt string `json:"publishedAt,omitempty"`
+	URL         string `json:"url,omitempty"`
+}
+
 // UpdateStatus describes the live status of the Wails v3 self-updater.
 type UpdateStatus struct {
 	State          string `json:"state"` // idle | checking | up-to-date | available | downloading | verifying | installing | ready | error
 	CurrentVersion string `json:"currentVersion"`
 	LatestVersion  string `json:"latestVersion,omitempty"`
 	ReleaseName    string `json:"releaseName,omitempty"`
-	ReleaseNotes   string `json:"releaseNotes,omitempty"`
-	PublishedAt    string `json:"publishedAt,omitempty"`
-	ReleaseURL     string `json:"releaseUrl,omitempty"`
-	AssetName      string `json:"assetName,omitempty"`
-	AssetSize      int64  `json:"assetSize,omitempty"`
-	CanAutoInstall bool   `json:"canAutoInstall"`
-	Downloaded     int64  `json:"downloaded,omitempty"`
-	Total          int64  `json:"total,omitempty"`
-	SkippedVersion string `json:"skippedVersion,omitempty"`
-	ErrorMessage   string `json:"errorMessage,omitempty"`
-	CheckedAt      string `json:"checkedAt,omitempty"`
+	// Releases holds every release after CurrentVersion, newest first.
+	Releases []ReleaseNote `json:"releases,omitempty"`
+	// ReleasesIncomplete is true when the full release history could not be loaded.
+	ReleasesIncomplete bool   `json:"releasesIncomplete,omitempty"`
+	PublishedAt        string `json:"publishedAt,omitempty"`
+	ReleaseURL         string `json:"releaseUrl,omitempty"`
+	AssetName          string `json:"assetName,omitempty"`
+	AssetSize          int64  `json:"assetSize,omitempty"`
+	CanAutoInstall     bool   `json:"canAutoInstall"`
+	Downloaded         int64  `json:"downloaded,omitempty"`
+	Total              int64  `json:"total,omitempty"`
+	SkippedVersion     string `json:"skippedVersion,omitempty"`
+	ErrorMessage       string `json:"errorMessage,omitempty"`
+	CheckedAt          string `json:"checkedAt,omitempty"`
 }
 
 // OpenMapResponse wraps a loaded mind map with its vault-relative path.

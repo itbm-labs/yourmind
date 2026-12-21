@@ -2106,18 +2106,23 @@ kbd {
   border-radius: 11px;
   border: 1px solid var(--border);
   background: var(--surface-subtle);
-  max-height: 200px;
+  max-height: 340px;
   overflow-y: auto;
 }
 
-.update-notes-text {
-  margin: 0;
-  font-family: var(--font-sans);
+.update-release {
+  margin-top: 10px;
+}
+
+.update-release + .update-release {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.update-release .md-content {
+  margin-top: 8px;
   font-size: 12.5px;
-  line-height: 1.55;
-  color: var(--text-secondary);
-  white-space: pre-wrap;
-  word-break: break-word;
 }
 
 .update-progress-panel {

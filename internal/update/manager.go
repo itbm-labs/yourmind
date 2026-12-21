@@ -139,7 +139,12 @@ func (m *Manager) AttachUpdater(
 	}
 
 	wrappedProv := &yourMindProvider{
-		inner:    ghProv,
+		inner: ghProv,
+		history: &releaseHistory{
+			client:     m.opts.HTTPClient,
+			baseURL:    m.opts.BaseURL,
+			repository: m.opts.Repository,
+		},
 		platform: m.opts.Platform,
 		arch:     m.opts.Arch,
 	}
@@ -465,6 +470,7 @@ func (m *Manager) updateAndEmit(mutate func(st *model.UpdateStatus)) {
 
 type yourMindProvider struct {
 	inner    *ghprovider.Provider
+	history  *releaseHistory
 	platform string
 	arch     string
 }
@@ -490,6 +496,11 @@ func (p *yourMindProvider) Check(ctx context.Context, req updater.CheckRequest) 
 		arch = p.arch
 	}
 	rel.Metadata[metaCanAutoInstall] = IsAutoInstallAsset(plat, arch, rel.Artifact.Filename)
+
+	// A failed history lookup must not hide the update, so report it as incomplete.
+	notes, historyErr := p.history.since(ctx, req.CurrentVersion, rel)
+	rel.Metadata[metaReleases] = notes
+	rel.Metadata[metaReleasesIncomplete] = historyErr != nil
 	return rel, nil
 }
 
@@ -623,7 +634,6 @@ func applyReleaseToStatus(st *model.UpdateStatus, rel *updater.Release) {
 	}
 	st.LatestVersion = strings.TrimPrefix(strings.TrimSpace(rel.Version), "v")
 	st.ReleaseName = rel.Name
-	st.ReleaseNotes = rel.Notes
 	if !rel.PublishedAt.IsZero() {
 		st.PublishedAt = rel.PublishedAt.UTC().Format(time.RFC3339)
 	}
@@ -639,6 +649,8 @@ func applyReleaseToStatus(st *model.UpdateStatus, rel *updater.Release) {
 		if auto, ok := rel.Metadata[metaCanAutoInstall].(bool); ok {
 			st.CanAutoInstall = auto
 		}
+		st.Releases = decodeReleaseNotes(rel.Metadata[metaReleases])
+		st.ReleasesIncomplete, _ = rel.Metadata[metaReleasesIncomplete].(bool)
 	}
 }
 

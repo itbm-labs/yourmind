@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import type { UpdateStatus } from '../types/mindmap';
+import { MarkdownView } from './MarkdownView';
 
 interface UpdateModalProps {
   status: UpdateStatus;
@@ -21,6 +22,7 @@ interface UpdateModalProps {
   onRestart: () => void;
   onSkipVersion: (ver: string) => void;
   onOpenReleaseUrl: (url?: string) => void;
+  onOpenUrl: (url: string) => void;
   onToggleAutoCheck: (enabled: boolean) => void;
   onClose: () => void;
 }
@@ -37,6 +39,12 @@ function formatVersion(ver?: string): string {
   return ver.startsWith('v') ? ver : `v${ver}`;
 }
 
+function formatDate(iso?: string): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? '' : d.toLocaleDateString();
+}
+
 export const UpdateModal: React.FC<UpdateModalProps> = ({
   status,
   autoCheckUpdates,
@@ -45,6 +53,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
   onRestart,
   onSkipVersion,
   onOpenReleaseUrl,
+  onOpenUrl,
   onToggleAutoCheck,
   onClose,
 }) => {
@@ -59,11 +68,8 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
       ? Math.min(100, Math.max(0, Math.round((status.downloaded / status.total) * 100)))
       : null;
 
-  const publishedDate = (() => {
-    if (!status.publishedAt) return '';
-    const d = new Date(status.publishedAt);
-    return Number.isNaN(d.getTime()) ? '' : d.toLocaleDateString();
-  })();
+  const publishedDate = formatDate(status.publishedAt);
+  const releases = status.releases ?? [];
 
   return (
     <div
@@ -157,13 +163,39 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
                 </div>
               </div>
 
-              {status.releaseNotes && status.releaseNotes.trim().length > 0 && (
-                <div className="update-notes-box">
-                  <div className="section-label" style={{ marginBottom: 6 }}>
-                    Release notes
+              {releases.length > 0 && (
+                <div
+                  className="update-notes-box"
+                  role="region"
+                  aria-label="Release notes"
+                  tabIndex={0}
+                >
+                  <div className="section-label">
+                    {releases.length > 1
+                      ? `Changes since ${formatVersion(status.currentVersion)} · ${releases.length} releases`
+                      : `Changes since ${formatVersion(status.currentVersion)}`}
                   </div>
-                  <pre className="update-notes-text">{status.releaseNotes.trim()}</pre>
+                  {releases.map((release) => (
+                    <section key={release.version} className="update-release">
+                      <div className="update-version-row">
+                        <span className="update-version-pill">{formatVersion(release.version)}</span>
+                        <span className="section-hint">{formatDate(release.publishedAt)}</span>
+                      </div>
+                      {release.notes ? (
+                        <MarkdownView content={release.notes} onOpenUrl={onOpenUrl} />
+                      ) : (
+                        <p className="section-hint">This release has no notes.</p>
+                      )}
+                    </section>
+                  ))}
                 </div>
+              )}
+
+              {status.releasesIncomplete && (
+                <p className="section-hint">
+                  Some earlier release notes could not be loaded. See GitHub Releases for the full
+                  list.
+                </p>
               )}
 
               {!status.canAutoInstall && (
