@@ -11,6 +11,7 @@ export type {
     NodeLink,
     NodeRelationship,
     OpenMapResponse,
+    ReleaseNote,
     TreeEntry,
     UpdateStatus,
     VaultInfo

@@ -3522,6 +3522,7 @@ export default function App() {
           onRestart={() => void handleRestartToApplyUpdate()}
           onSkipVersion={(ver) => void handleSkipUpdateVersion(ver)}
           onOpenReleaseUrl={(url) => void handleOpenReleaseUrl(url)}
+          onOpenUrl={(url) => void handleOpenExternalUrl(url)}
           onToggleAutoCheck={(enabled) => void handleToggleAutoCheckUpdates(enabled)}
           onClose={() => setUpdateModalOpen(false)}
         />

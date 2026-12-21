@@ -32,7 +32,7 @@ export interface AttachmentPreview {
 }
 
 /**
- * MapSettings configures visual layout, lines, theme, typography, and canvas surface per map.
+ * MapSettings configures visual layout, lines, connections, theme, typography, and canvas surface per map.
  */
 export interface MapSettings {
     /**
@@ -210,6 +210,21 @@ export interface OpenMapResponse {
 }
 
 /**
+ * ReleaseNote describes the changes in one published release.
+ */
+export interface ReleaseNote {
+    "version": string;
+    "name"?: string;
+
+    /**
+     * Markdown
+     */
+    "notes"?: string;
+    "publishedAt"?: string;
+    "url"?: string;
+}
+
+/**
  * TreeEntry represents a folder or mind map file inside a vault's folder tree.
  */
 export interface TreeEntry {
@@ -236,7 +251,16 @@ export interface UpdateStatus {
     "currentVersion": string;
     "latestVersion"?: string;
     "releaseName"?: string;
-    "releaseNotes"?: string;
+
+    /**
+     * Releases holds every release after CurrentVersion, newest first.
+     */
+    "releases"?: ReleaseNote[] | null;
+
+    /**
+     * ReleasesIncomplete is true when the full release history could not be loaded.
+     */
+    "releasesIncomplete"?: boolean;
     "publishedAt"?: string;
     "releaseUrl"?: string;
     "assetName"?: string;
