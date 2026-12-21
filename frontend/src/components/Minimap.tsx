@@ -1,6 +1,6 @@
 import React, { useRef } from 'react';
 import type { LayoutResult } from '../state/layoutEngine';
-import type { CameraState } from './Canvas';
+import type { CameraState } from '../state/camera';
 
 interface MinimapProps {
   layoutResult: LayoutResult;

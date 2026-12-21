@@ -1,21 +1,24 @@
 import type { AttachmentPreview, MindMap, NodeAttachment } from '../types/mindmap';
 
 /**
- * Platform-agnostic host contract consumed by MindMapEditor so the exact same
- * React editor runs identically in the Wails v3 desktop app and the Obsidian plugin.
+ * What the shared editor needs from the app around it. The desktop app and the Obsidian plugin
+ * each supply one, so the editor itself never calls Wails or Obsidian.
+ *
+ * `vaultId` and `mapPath` name the map that the call is about. A save can finish after the user
+ * opens another map, so a host must not assume that the map on screen is the one being saved.
  */
 export interface EditorHost {
   mode: 'desktop' | 'obsidian';
-  appVersion: string;
   isDesktopRuntime: boolean;
-  saveMap: (doc: MindMap) => Promise<MindMap | void>;
-  confirm: (title: string, message: string, confirmLabel?: string) => Promise<boolean>;
+  saveMap: (vaultId: string, mapPath: string, doc: MindMap) => Promise<unknown>;
   openExternalUrl: (rawUrl: string) => Promise<void>;
-  pickAndAttachFiles: () => Promise<NodeAttachment[]>;
-  attachFileBytes: (fileName: string, dataBase64: string) => Promise<NodeAttachment | null>;
-  readAttachmentPreview: (relPath: string) => Promise<AttachmentPreview>;
-  openAttachment: (relPath: string) => Promise<void>;
-  revealAttachment: (relPath: string) => Promise<void>;
-  /** Optional host hook to open the Desktop software updater modal. */
-  onOpenUpdates?: () => void;
+  pickAndAttachFiles: (vaultId: string) => Promise<NodeAttachment[]>;
+  attachFileBytes: (
+    vaultId: string,
+    fileName: string,
+    dataBase64: string,
+  ) => Promise<NodeAttachment | null>;
+  readAttachmentPreview: (vaultId: string, relPath: string) => Promise<AttachmentPreview>;
+  openAttachment: (vaultId: string, relPath: string) => Promise<void>;
+  revealAttachment: (vaultId: string, relPath: string) => Promise<void>;
 }

@@ -73,6 +73,7 @@ function normaliseUpdateStatus(status: BindingUpdateStatus): UpdateStatus {
     state: (status.state || 'idle') as UpdateState,
     currentVersion: status.currentVersion || '0.0.0-dev',
     canAutoInstall: Boolean(status.canAutoInstall),
+    releases: status.releases ?? [],
   };
 }
 

@@ -9,11 +9,11 @@ help:
 	@echo "  make dev-desktop    Launch Wails v3 native desktop app in dev mode"
 	@echo "  make build-desktop  Build native desktop app with Wails v3"
 	@echo "  make package-dmg    Build universal macOS .app and package into a .dmg (macOS only)"
-	@echo "  make test           Run frontend lint, typecheck, Obsidian plugin build, and Go tests/vet"
+	@echo "  make test           Run Go and frontend tests, lint, typecheck, and the Obsidian plugin build"
 	@echo "  make clean          Remove build outputs (bin, build/bin, frontend/dist, internal/obsidian/dist)"
 
 build-frontend:
-	cd frontend && npm install && npm run build
+	cd frontend && npm ci && npm run build
 
 build-obsidian:
 	cd frontend && npm run build:obsidian
@@ -32,7 +32,7 @@ package-dmg:
 	./scripts/package-dmg.sh
 
 test:
-	cd frontend && npm run lint && npx tsc -b && npm run build:obsidian
+	cd frontend && npm run lint && npx tsc -b && npm test && npm run build:obsidian
 	go test -v -race -tags purego ./...
 	go vet -tags purego ./...
 

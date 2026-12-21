@@ -43,11 +43,12 @@ jobs:
         working-directory: frontend
         run: npm ci
 
-      - name: Lint, typecheck, and build Obsidian plugin
+      - name: Lint, typecheck, test, and build Obsidian plugin
         working-directory: frontend
         run: |
           npm run lint
           npx tsc -b
+          npm test
           npm run build:obsidian
 
       - name: Run Go unit tests and vet

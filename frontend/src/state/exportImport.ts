@@ -6,11 +6,18 @@ import type {
   MapSettings,
   MindMap,
   MindNode,
+  NodeRelationship,
   NodeShape,
+  RelationshipDirection,
   ThemeId,
   VersionCheck,
 } from '../types/mindmap';
-import { computeLayout } from './layoutEngine';
+import { computeLayout, unionBounds } from './layoutEngine';
+import {
+  VALID_RELATIONSHIP_STYLES,
+  computeRoutedRelationships,
+  resolveRelationshipStyle,
+} from './relationshipLayout';
 import {
   CURRENT_SCHEMA_VERSION,
   MAP_FILE_SUFFIX,
@@ -23,7 +30,13 @@ import {
   getFontCssStack,
   sanitiseHexColor,
 } from './themes';
-import { buildNodeIndex, generateNodeId, sanitiseLinksInTree } from './treeOps';
+import {
+  generateDetailId,
+  generateMapId,
+  generateNodeId,
+  generateRelationshipId,
+} from './ids';
+import { buildNodeIndex, relationshipArrow, sanitiseLinksInTree } from './treeOps';
 
 const MAX_IMPORT_DEPTH = 256;
 const MAX_IMPORT_NODES = 25_000;
@@ -41,6 +54,12 @@ const VALID_LAYOUTS = new Set<LayoutType>([
   'radial',
 ]);
 const VALID_LINE_STYLES = new Set<LineStyle>(['curved', 'elbow', 'straight']);
+const VALID_RELATIONSHIP_DIRECTIONS = new Set<RelationshipDirection>([
+  'forward',
+  'backward',
+  'both',
+  'none',
+]);
 const VALID_THEMES = new Set<ThemeId>([
   'mint',
   'ocean',
@@ -54,19 +73,6 @@ const VALID_FONTS = new Set<FontFamily>(['inter', 'serif', 'mono']);
 const VALID_BACKGROUNDS = new Set<CanvasBackground>(['dots', 'grid', 'plain']);
 const VALID_SHAPES = new Set<NodeShape>(['auto', 'pill', 'round', 'box', 'text']);
 
-function generateMapId(): string {
-  const c = typeof globalThis !== 'undefined' ? globalThis.crypto : undefined;
-  if (c && typeof c.randomUUID === 'function') {
-    return `map_${c.randomUUID()}`;
-  }
-  if (c && typeof c.getRandomValues === 'function') {
-    const bytes = new Uint8Array(16);
-    c.getRandomValues(bytes);
-    return 'map_' + Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-  }
-  return `map_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
-}
-
 function isInvalidXmlCharCode(code: number): boolean {
   return (
     code <= 0x08 ||
@@ -79,18 +85,7 @@ function isInvalidXmlCharCode(code: number): boolean {
 }
 
 function stripInvalidXmlChars(str: string): string {
-  for (let i = 0; i < str.length; i++) {
-    if (isInvalidXmlCharCode(str.charCodeAt(i))) {
-      let out = str.slice(0, i);
-      for (let j = i + 1; j < str.length; j++) {
-        if (!isInvalidXmlCharCode(str.charCodeAt(j))) {
-          out += str[j];
-        }
-      }
-      return out;
-    }
-  }
-  return str;
+  return Array.from(str, (c) => (isInvalidXmlCharCode(c.charCodeAt(0)) ? '' : c)).join('');
 }
 
 function escapeXml(str: string): string {
@@ -106,7 +101,7 @@ function escapeNum(n: number): string {
   return escapeXml(String(Number.isFinite(n) ? n : 0));
 }
 
-export interface ExportVisualOptions {
+interface ExportVisualOptions {
   dark: boolean;
   transparent: boolean;
   scale?: number;
@@ -117,11 +112,29 @@ function buildStandaloneSvgWithMetrics(
   options: ExportVisualOptions,
 ): { svg: string; width: number; height: number } {
   const layout = computeLayout(map.root, map.settings, options.dark);
+  const relStyle = resolveRelationshipStyle(map.settings);
+  const relLayout = computeRoutedRelationships(
+    map.relationships,
+    layout,
+    map.root,
+    map.settings?.layout ?? 'mindmap',
+    relStyle,
+  );
+
+  let { minX, minY, maxX, maxY } = unionBounds(layout.bounds, relLayout.bounds);
+  for (const item of relLayout.items) {
+    const labelHalfW = item.rel.label ? Math.max(36, item.rel.label.length * 4 + 14) : 16;
+    minX = Math.min(minX, item.start.x - 12, item.end.x - 12, item.labelPos.x - labelHalfW);
+    maxX = Math.max(maxX, item.start.x + 12, item.end.x + 12, item.labelPos.x + labelHalfW);
+    minY = Math.min(minY, item.start.y - 12, item.end.y - 12, item.labelPos.y - 20);
+    maxY = Math.max(maxY, item.start.y + 12, item.end.y + 12, item.labelPos.y + 20);
+  }
+
   const pad = 56;
-  const width = Math.max(320, Math.ceil(layout.bounds.width + pad * 2));
-  const height = Math.max(220, Math.ceil(layout.bounds.height + pad * 2));
-  const ox = -layout.bounds.minX + pad;
-  const oy = -layout.bounds.minY + pad;
+  const width = Math.max(320, Math.ceil(maxX - minX + pad * 2));
+  const height = Math.max(220, Math.ceil(maxY - minY + pad * 2));
+  const ox = -minX + pad;
+  const oy = -minY + pad;
 
   const bg = options.dark ? '#111318' : '#f8fafc';
   const cardBg = options.dark ? '#1a1d24' : '#ffffff';
@@ -130,6 +143,21 @@ function buildStandaloneSvgWithMetrics(
   const floodOpacity = options.dark ? '0.4' : '0.1';
   const fontCss = getFontCssStack(map.settings?.font ?? 'inter');
   const escapedFontCss = escapeXml(fontCss);
+
+  const relDefsSvg = relLayout.items
+    .map((item, idx) => {
+      const fromCol = sanitiseHexColor(item.fromColor, FALLBACK_COLOR);
+      const toCol = sanitiseHexColor(item.toColor, FALLBACK_COLOR);
+      return [
+        `<linearGradient id="ym-rg-${idx}" gradientUnits="userSpaceOnUse" x1="${escapeNum(item.start.x)}" y1="${escapeNum(item.start.y)}" x2="${escapeNum(item.end.x)}" y2="${escapeNum(item.end.y)}">` +
+          `<stop offset="0%" stop-color="${escapeXml(fromCol)}" />` +
+          `<stop offset="100%" stop-color="${escapeXml(toCol)}" />` +
+          `</linearGradient>`,
+        `<marker id="ym-ra-end-${idx}" viewBox="0 0 10 10" refX="7.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 1.5 1.5 L 8.5 5 L 1.5 8.5 z" fill="${escapeXml(toCol)}" /></marker>`,
+        `<marker id="ym-ra-start-${idx}" viewBox="0 0 10 10" refX="7.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 1.5 1.5 L 8.5 5 L 1.5 8.5 z" fill="${escapeXml(fromCol)}" /></marker>`,
+      ].join('\n    ');
+    })
+    .join('\n    ');
 
   const edgesSvg = layout.edges
     .map((e) => {
@@ -214,6 +242,28 @@ function buildStandaloneSvgWithMetrics(
     })
     .join('\n    ');
 
+  const relationshipsSvg = relLayout.items
+    .map((item, idx) => {
+      const toCol = sanitiseHexColor(item.toColor, FALLBACK_COLOR);
+      const showEnd = item.direction === 'forward' || item.direction === 'both';
+      const showStart = item.direction === 'backward' || item.direction === 'both';
+      const mEnd = showEnd ? ` marker-end="url(#ym-ra-end-${idx})"` : '';
+      const mStart = showStart ? ` marker-start="url(#ym-ra-start-${idx})"` : '';
+      const lineEl = `<path d="${escapeXml(item.path)}" fill="none" stroke="url(#ym-rg-${idx})" stroke-width="1.9" stroke-dasharray="5 4" stroke-linecap="round" stroke-linejoin="round" opacity="0.88"${mStart}${mEnd} />`;
+
+      let labelEl = '';
+      if (item.rel.label) {
+        const pillW = Math.max(46, Math.min(200, item.rel.label.length * 6.8 + 18));
+        const pillH = 22;
+        labelEl =
+          `<rect x="${escapeNum(item.labelPos.x - pillW / 2)}" y="${escapeNum(item.labelPos.y - pillH / 2)}" width="${escapeNum(pillW)}" height="${escapeNum(pillH)}" rx="11" fill="${escapeXml(cardBg)}" stroke="${escapeXml(toCol)}" stroke-width="1.25" />` +
+          `<text x="${escapeNum(item.labelPos.x)}" y="${escapeNum(item.labelPos.y + 0.5)}" text-anchor="middle" dominant-baseline="central" fill="${escapeXml(cardText)}" font-family="${escapedFontCss}" font-size="11.5" font-weight="550">${escapeXml(item.rel.label)}</text>`;
+      }
+
+      return `<g>${lineEl}${labelEl}</g>`;
+    })
+    .join('\n    ');
+
   const bgRect = options.transparent
     ? ''
     : `<rect x="0" y="0" width="${escapeNum(width)}" height="${escapeNum(height)}" fill="${escapeXml(bg)}" />`;
@@ -224,11 +274,13 @@ function buildStandaloneSvgWithMetrics(
     <filter id="ym-shadow" x="-12%" y="-12%" width="124%" height="132%">
       <feDropShadow dx="0" dy="3" stdDeviation="4" flood-color="${escapeXml(floodColor)}" flood-opacity="${escapeXml(floodOpacity)}" />
     </filter>
+    ${relDefsSvg}
   </defs>
   ${bgRect}
   <g transform="translate(${escapeNum(ox)}, ${escapeNum(oy)})">
     ${edgesSvg}
     ${nodesSvg}
+    ${relationshipsSvg}
   </g>
 </svg>`;
 
@@ -239,11 +291,11 @@ function buildStandaloneSvgWithMetrics(
  * Generates a standalone vector SVG document of the mind map suitable for
  * saving directly as .svg or rasterising onto a canvas for crisp PNG export.
  */
-export function buildStandaloneSvg(map: MindMap, options: ExportVisualOptions): string {
+function buildStandaloneSvg(map: MindMap, options: ExportVisualOptions): string {
   return buildStandaloneSvgWithMetrics(map, options).svg;
 }
 
-export function triggerFileDownload(blob: Blob, fileName: string): void {
+function triggerFileDownload(blob: Blob, fileName: string): void {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -399,6 +451,24 @@ export function exportAsMarkdown(map: MindMap): void {
   };
 
   walk(map.root, 0);
+
+  if (Array.isArray(map.relationships) && map.relationships.length > 0) {
+    const validRels = map.relationships.filter(
+      (r) => index.has(r.fromId) && index.has(r.toId) && r.fromId !== r.toId,
+    );
+    if (validRels.length > 0) {
+      lines.push('', '## Connections');
+      for (const rel of validRels) {
+        const fromText =
+          (index.get(rel.fromId)?.text || 'Untitled').replace(/\n+/g, ' ').trim() || 'Untitled';
+        const toText =
+          (index.get(rel.toId)?.text || 'Untitled').replace(/\n+/g, ' ').trim() || 'Untitled';
+        const arrow = relationshipArrow(rel.direction);        const labelSuffix = rel.label?.trim() ? ` *(${rel.label.trim()})*` : '';
+        lines.push(`- **${fromText}** ${arrow} **${toText}**${labelSuffix}`);
+      }
+    }
+  }
+
   const blob = new Blob([lines.join('\n').trimEnd() + '\n'], {
     type: 'text/markdown;charset=utf-8',
   });
@@ -550,6 +620,7 @@ export function parseMarkdownToMap(markdown: string, fallbackTitle: string): Min
     settings: {
       layout: 'mindmap',
       lineStyle: 'curved',
+      relationshipStyle: 'ghost',
       theme: 'mint',
       font: 'inter',
       background: 'dots',
@@ -613,7 +684,7 @@ function normaliseNodeLinks(raw: unknown): MindNode['links'] {
     if (!isSafeExternalUrl(rawUrl)) continue;
     let id = typeof rec.id === 'string' ? stripAsciiControlChars(rec.id).trim() : '';
     if (!id || seen.has(id)) {
-      id = `lnk_${generateNodeId().slice(2, 14)}`;
+      id = generateDetailId('lnk');
     }
     seen.add(id);
     const title =
@@ -637,7 +708,7 @@ function normaliseNodeAttachments(raw: unknown): MindNode['attachments'] {
     if (!isSafeAttachmentRelPath(rawPath)) continue;
     let id = typeof rec.id === 'string' ? stripAsciiControlChars(rec.id).trim() : '';
     if (!id || seen.has(id)) {
-      id = `att_${generateNodeId().slice(2, 14)}`;
+      id = generateDetailId('att');
     }
     seen.add(id);
     const fallbackName = rawPath.slice(rawPath.lastIndexOf('/') + 1);
@@ -667,36 +738,22 @@ function normaliseNodeAttachments(raw: unknown): MindNode['attachments'] {
   return out.length > 0 ? out : undefined;
 }
 
+function oneOf<T extends string>(value: unknown, allowed: ReadonlySet<T>, fallback: T): T {
+  return allowed.has(value as T) ? (value as T) : fallback;
+}
+
 function normaliseSettings(raw: unknown): MapSettings {
   const src =
     raw && typeof raw === 'object' && !Array.isArray(raw)
       ? (raw as Record<string, unknown>)
       : {};
 
-  const layout: LayoutType =
-    typeof src.layout === 'string' && VALID_LAYOUTS.has(src.layout as LayoutType)
-      ? (src.layout as LayoutType)
-      : 'mindmap';
-
-  const lineStyle: LineStyle =
-    typeof src.lineStyle === 'string' && VALID_LINE_STYLES.has(src.lineStyle as LineStyle)
-      ? (src.lineStyle as LineStyle)
-      : 'curved';
-
-  const theme: ThemeId =
-    typeof src.theme === 'string' && VALID_THEMES.has(src.theme as ThemeId)
-      ? (src.theme as ThemeId)
-      : 'mint';
-
-  const font: FontFamily =
-    typeof src.font === 'string' && VALID_FONTS.has(src.font as FontFamily)
-      ? (src.font as FontFamily)
-      : 'inter';
-
-  const background: CanvasBackground =
-    typeof src.background === 'string' && VALID_BACKGROUNDS.has(src.background as CanvasBackground)
-      ? (src.background as CanvasBackground)
-      : 'dots';
+  const layout = oneOf(src.layout, VALID_LAYOUTS, 'mindmap');
+  const lineStyle = oneOf(src.lineStyle, VALID_LINE_STYLES, 'curved');
+  const relationshipStyle = oneOf(src.relationshipStyle, VALID_RELATIONSHIP_STYLES, 'ghost');
+  const theme = oneOf(src.theme, VALID_THEMES, 'mint');
+  const font = oneOf(src.font, VALID_FONTS, 'inter');
+  const background = oneOf(src.background, VALID_BACKGROUNDS, 'dots');
 
   let customPalette: string[] | undefined;
   if (Array.isArray(src.customPalette) && src.customPalette.length > 0) {
@@ -714,11 +771,56 @@ function normaliseSettings(raw: unknown): MapSettings {
   return {
     layout,
     lineStyle,
+    relationshipStyle,
     theme,
     ...(customPalette ? { customPalette } : {}),
     font,
     background,
   };
+}
+
+function normaliseRelationships(raw: unknown, root: MindNode): NodeRelationship[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const nodeIndex = buildNodeIndex(root);
+  const out: NodeRelationship[] = [];
+  const seen = new Set<string>();
+
+  for (const item of raw) {
+    if (out.length >= 2000) break;
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+    const fromId = typeof rec.fromId === 'string' ? rec.fromId.trim() : '';
+    const toId = typeof rec.toId === 'string' ? rec.toId.trim() : '';
+    if (!fromId || !toId || fromId === toId) continue;
+    if (!nodeIndex.has(fromId) || !nodeIndex.has(toId)) continue;
+
+    let id = typeof rec.id === 'string' ? stripAsciiControlChars(rec.id).trim() : '';
+    if (!id || seen.has(id)) {
+      id = generateRelationshipId();
+    }
+    seen.add(id);
+
+    const rawLabel =
+      typeof rec.label === 'string' ? stripAsciiControlChars(rec.label).trim().slice(0, 160) : '';
+    const direction = oneOf(rec.direction, VALID_RELATIONSHIP_DIRECTIONS, 'forward');
+    const color = sanitiseHexColor(rec.color);
+    const curveOffset =
+      typeof rec.curveOffset === 'number' && Number.isFinite(rec.curveOffset)
+        ? Math.round(Math.max(-600, Math.min(600, rec.curveOffset)) * 10) / 10
+        : 0;
+
+    out.push({
+      id,
+      fromId,
+      toId,
+      ...(rawLabel ? { label: rawLabel } : {}),
+      direction,
+      ...(color ? { color } : {}),
+      ...(curveOffset !== 0 ? { curveOffset } : {}),
+    });
+  }
+
+  return out.length > 0 ? out : undefined;
 }
 
 /**
@@ -728,12 +830,12 @@ function normaliseSettings(raw: unknown): MapSettings {
  */
 export function normaliseMindMap(raw: unknown, fallbackTitle = 'Untitled map'): MindMap {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-    throw new Error('File does not appear to be a valid YourMind (.ymind.json) mind map');
+    throw new Error('File does not appear to be a valid YourMind (.ymind) mind map');
   }
 
   const obj = raw as Record<string, unknown>;
   if (!obj.root || typeof obj.root !== 'object' || Array.isArray(obj.root)) {
-    throw new Error('File does not appear to be a valid YourMind (.ymind.json) mind map');
+    throw new Error('File does not appear to be a valid YourMind (.ymind) mind map');
   }
 
   const seenIds = new Set<string>();
@@ -771,10 +873,7 @@ export function normaliseMindMap(raw: unknown, fallbackTitle = 'Untitled map'): 
     const attachments = normaliseNodeAttachments(rec.attachments);
     const side = rec.side === 'left' || rec.side === 'right' ? rec.side : undefined;
     const color = sanitiseHexColor(rec.color);
-    const shape =
-      typeof rec.shape === 'string' && VALID_SHAPES.has(rec.shape as NodeShape)
-        ? (rec.shape as NodeShape)
-        : undefined;
+    const shape = VALID_SHAPES.has(rec.shape as NodeShape) ? (rec.shape as NodeShape) : undefined;
     const collapsed = rec.collapsed === true ? true : undefined;
     const rawLinkTo = typeof rec.linkTo === 'string' ? rec.linkTo.trim() : '';
     const linkTo = depth > 0 && rawLinkTo && !rawLinkTo.includes('::') ? rawLinkTo : undefined;
@@ -807,9 +906,10 @@ export function normaliseMindMap(raw: unknown, fallbackTitle = 'Untitled map'): 
 
   const rawRoot = normaliseNode(obj.root, 0);
   if (!rawRoot) {
-    throw new Error('File does not appear to be a valid YourMind (.ymind.json) mind map');
+    throw new Error('File does not appear to be a valid YourMind (.ymind) mind map');
   }
   const root = sanitiseLinksInTree(rawRoot);
+  const relationships = normaliseRelationships(obj.relationships, root);
 
   const now = new Date().toISOString();
   const safeFallback =
@@ -847,6 +947,7 @@ export function normaliseMindMap(raw: unknown, fallbackTitle = 'Untitled map'): 
     updatedAt,
     settings: normaliseSettings(obj.settings),
     root,
+    ...(relationships ? { relationships } : {}),
   };
 }
 
@@ -907,20 +1008,7 @@ export function parseJsonToMap(raw: string, fallbackTitle: string): MindMap {
 }
 
 function stripAsciiControlChars(str: string): string {
-  for (let i = 0; i < str.length; i++) {
-    const code = str.charCodeAt(i);
-    if (code <= 0x1f || code === 0x7f) {
-      let out = str.slice(0, i);
-      for (let j = i + 1; j < str.length; j++) {
-        const c = str.charCodeAt(j);
-        if (c > 0x1f && c !== 0x7f) {
-          out += str[j];
-        }
-      }
-      return out;
-    }
-  }
-  return str;
+  return Array.from(str, (c) => (hasAsciiControlChar(c) ? '' : c)).join('');
 }
 
 function safeFilename(title: unknown): string {

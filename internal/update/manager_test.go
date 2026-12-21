@@ -355,6 +355,9 @@ func TestValidateReleaseURL(t *testing.T) {
 		"https://evil.example/itbm-labs/yourmind/releases",
 		"https://github.com/other/repo/releases",
 		"javascript:alert(1)",
+		"https://github.com/itbm-labs/yourmind/../../evil/repo/releases",
+		"https://github.com/itbm-labs/yourmind/%2e%2e/%2e%2e/evil/repo",
+		`https://github.com/itbm-labs/yourmind/..\..\evil/repo`,
 	} {
 		if err := validateReleaseURL(bad, "itbm-labs/yourmind"); err == nil {
 			t.Errorf("expected %q to be rejected", bad)

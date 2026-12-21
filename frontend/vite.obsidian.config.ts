@@ -26,9 +26,8 @@ function scopeObsidianCssPlugin(): Plugin {
         scoped = sel;
       } else if (sel === ':root') {
         scoped = '.yourmind-root';
-      } else if (sel === "[data-theme='dark']" || sel === '[data-theme="dark"]') {
-        scoped = ".yourmind-root[data-theme='dark']";
-      } else if (sel.startsWith("[data-theme='dark']") || sel.startsWith('[data-theme="dark"]')) {
+      } else if (sel.startsWith('[data-theme')) {
+        // The root element itself has the theme attribute.
         scoped = `.yourmind-root${sel}`;
       } else {
         scoped = `.yourmind-root ${sel}`;

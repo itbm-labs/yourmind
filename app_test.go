@@ -67,10 +67,10 @@ func TestAppServiceLifecycleAndUnreadyDialog(t *testing.T) {
 
 type appUpdaterStubHost struct{}
 
-func (appUpdaterStubHost) Emit(string, ...any) bool                            { return true }
-func (appUpdaterStubHost) OnEvent(string, func(any)) func()                    { return func() {} }
+func (appUpdaterStubHost) Emit(string, ...any) bool                              { return true }
+func (appUpdaterStubHost) OnEvent(string, func(any)) func()                      { return func() {} }
 func (appUpdaterStubHost) OpenWindow(updater.WindowOptions) updater.WindowHandle { return nil }
-func (appUpdaterStubHost) Quit()                                               {}
+func (appUpdaterStubHost) Quit()                                                 {}
 
 func TestAppUpdaterBindingsAndPreferences(t *testing.T) {
 	cfgDir := t.TempDir()
@@ -455,4 +455,18 @@ func TestAppObsidianIntegrationAndEmbeddedBundle(t *testing.T) {
 	}
 }
 
-
+func TestIsBlockedExecutableExt(t *testing.T) {
+	for _, name := range []string{
+		"run.exe", "RUN.EXE", "run.exe.", "run.exe. .", "run.exe::$DATA", "tool.AppImage",
+		"job.run", "job.bash", "link.webloc", "script.scpt", "console.msc",
+	} {
+		if !isBlockedExecutableExt(filepath.Join("vault", name)) {
+			t.Errorf("%q must be blocked", name)
+		}
+	}
+	for _, name := range []string{"report.pdf", "photo.png", "notes.md", "README", "exe"} {
+		if isBlockedExecutableExt(filepath.Join("vault", name)) {
+			t.Errorf("%q must be allowed", name)
+		}
+	}
+}

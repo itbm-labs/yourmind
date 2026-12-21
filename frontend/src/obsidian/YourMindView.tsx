@@ -1,14 +1,17 @@
 import { createRef } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { Notice, TextFileView, type Plugin, type WorkspaceLeaf } from 'obsidian';
-import { MindMapEditor, type MindMapEditorHandle } from '../components/MindMapEditor';
+import { Notice, TextFileView, type Plugin, type TFile, type WorkspaceLeaf } from 'obsidian';
+import type { EditorHost } from '../api/editorHost';
 import { createEmptyMindMap, parseAndCheckMindMap } from '../state/exportImport';
+import { errorMessage } from '../state/errors';
 import {
   CURRENT_SCHEMA_VERSION,
+  checkMapCompatibility,
   extractTitleFromPath,
   isWriteBlocked,
 } from '../state/schemaVersion';
 import type { MindMap, VersionCheck } from '../types/mindmap';
+import { type LoadedDocument, ObsidianEditor, type ObsidianEditorHandle } from './ObsidianEditor';
 import { createObsidianEditorHost } from './obsidianHost';
 
 export const VIEW_TYPE_YOURMIND = 'yourmind-view';
@@ -16,12 +19,14 @@ export const VIEW_TYPE_YOURMIND = 'yourmind-view';
 export class YourMindView extends TextFileView {
   private readonly plugin: Plugin;
   private reactRoot: Root | null = null;
-  private editorRef = createRef<MindMapEditorHandle>();
+  private editorRef = createRef<ObsidianEditorHandle>();
 
-  private currentMap: MindMap | null = null;
-  private compatibility: VersionCheck | null = null;
+  private readonly host: EditorHost;
+  private document: LoadedDocument | null = null;
   private parseError: string | null = null;
-  private docSeq = 0;
+  private lastDocumentId = 0;
+  /** True when the open map differs from the text of its file. */
+  private changed = false;
   private lastSavedSerialised = '';
   private isDark = false;
   private isActiveLeaf = false;
@@ -29,6 +34,9 @@ export class YourMindView extends TextFileView {
   constructor(leaf: WorkspaceLeaf, plugin: Plugin) {
     super(leaf);
     this.plugin = plugin;
+    this.host = createObsidianEditorHost(this.app, this.pluginVersion, (mapPath, doc) =>
+      this.storeMap(mapPath, doc),
+    );
   }
 
   getViewType(): string {
@@ -74,66 +82,63 @@ export class YourMindView extends TextFileView {
     this.renderReact();
   }
 
+  async onUnloadFile(file: TFile): Promise<void> {
+    // Obsidian saves the view while it unloads the file, so commit any open edit first.
+    await this.editorRef.current?.flush();
+    await super.onUnloadFile(file);
+  }
+
   async onClose(): Promise<void> {
-    if (!isWriteBlocked(this.compatibility) && !this.parseError) {
-      this.editorRef.current?.commitActiveEditSync();
-      await this.editorRef.current?.flushSave();
-    }
+    await this.editorRef.current?.flush();
+    await super.onClose();
     this.reactRoot?.unmount();
     this.reactRoot = null;
   }
 
+  async onRename(file: TFile): Promise<void> {
+    await super.onRename(file);
+    if (this.document) {
+      this.document = { ...this.document, path: file.path };
+      this.renderReact();
+    }
+  }
+
   getViewData(): string {
-    if (this.parseError || isWriteBlocked(this.compatibility)) {
-      return this.data;
-    }
-    const latest = this.editorRef.current?.getCurrentMap() ?? this.currentMap;
-    if (!latest) {
-      return this.data;
-    }
-    const stamped: MindMap = {
+    if (!this.document || isWriteBlocked(this.document.compatibility)) return this.data;
+    const latest = this.editorRef.current?.getMap(this.document.id) ?? this.document.map;
+    // Do not rewrite a file that the user only looked at.
+    if (!this.changed && latest === this.document.map) return this.data;
+    return this.serialise({
       ...latest,
       version: CURRENT_SCHEMA_VERSION,
-      appVersion: this.plugin.manifest.version.replace(/^v/i, ''),
-    };
-    const serialised = JSON.stringify(stamped, null, 2) + '\n';
-    this.lastSavedSerialised = serialised;
-    return serialised;
+      appVersion: this.pluginVersion.replace(/^v/i, ''),
+    });
   }
 
   setViewData(data: string, clear: boolean): void {
     this.data = data;
 
     // Avoid resetting undo history & selection when Obsidian echoes back our own save.
-    if (!clear && data === this.lastSavedSerialised && this.currentMap) {
+    if (!clear && data === this.lastSavedSerialised && this.document) {
       return;
     }
 
     const fallbackTitle = this.file ? extractTitleFromPath(this.file.path) : 'Untitled map';
-    const runningVersion = this.plugin.manifest.version || '0.0.0-dev';
+    this.parseError = null;
 
     if (data.trim() === '') {
-      const fresh = createEmptyMindMap(fallbackTitle, runningVersion);
-      this.currentMap = fresh;
-      this.compatibility = {
-        status: 'ok',
-        fileSchemaVersion: CURRENT_SCHEMA_VERSION,
-        supportedSchemaVersion: CURRENT_SCHEMA_VERSION,
-        fileAppVersion: runningVersion,
-        currentAppVersion: runningVersion,
-      };
-      this.parseError = null;
-      this.docSeq += 1;
-      this.renderReact();
+      const version = this.pluginVersion;
+      this.showMap(
+        createEmptyMindMap(fallbackTitle, version),
+        checkMapCompatibility(CURRENT_SCHEMA_VERSION, version, undefined, version),
+        true,
+      );
       return;
     }
 
     try {
-      const parsed = parseAndCheckMindMap(data, fallbackTitle, runningVersion);
-      this.currentMap = parsed.map;
-      this.compatibility = parsed.compatibility;
-      this.parseError = null;
-      this.docSeq += 1;
+      const parsed = parseAndCheckMindMap(data, fallbackTitle, this.pluginVersion);
+      this.showMap(parsed.map, parsed.compatibility, parsed.migratedFromVersion > 0);
 
       if (parsed.migratedFromVersion > 0) {
         new Notice(
@@ -142,31 +147,46 @@ export class YourMindView extends TextFileView {
         );
       }
     } catch (err) {
-      this.currentMap = null;
-      this.compatibility = null;
-      this.parseError =
-        err instanceof Error ? err.message : 'Unable to parse YourMind (.ymind) file';
-      this.docSeq += 1;
+      this.document = null;
+      this.parseError = errorMessage(err, 'Unable to parse YourMind (.ymind) file');
+      this.renderReact();
     }
-
-    this.renderReact();
   }
 
   clear(): void {
-    this.currentMap = null;
-    this.compatibility = null;
+    this.document = null;
     this.parseError = null;
     this.lastSavedSerialised = '';
-    this.docSeq += 1;
     this.renderReact();
+  }
+
+  private get pluginVersion(): string {
+    return this.plugin.manifest.version || '0.0.0-dev';
+  }
+
+  private serialise(map: MindMap): string {
+    this.lastSavedSerialised = JSON.stringify(map, null, 2) + '\n';
+    return this.lastSavedSerialised;
+  }
+
+  private showMap(map: MindMap, compatibility: VersionCheck, changed: boolean): void {
+    this.changed = changed;
+    this.lastDocumentId += 1;
+    this.document = { id: this.lastDocumentId, path: this.file?.path ?? '', map, compatibility };
+    this.renderReact();
+  }
+
+  /** Takes a save from the editor, and lets Obsidian write it to the file. */
+  private storeMap(mapPath: string, map: MindMap): void {
+    // Obsidian saves a file before it opens the next one, so a late save has nothing to add.
+    if (!this.document || this.document.path !== mapPath) return;
+    this.document = { ...this.document, map };
+    this.changed = true;
+    this.requestSave();
   }
 
   private renderReact(): void {
     if (!this.reactRoot) return;
-
-    const pluginVersion = this.plugin.manifest.version || '0.0.0-dev';
-    const filePath = this.file?.path ?? null;
-    const vaultId = this.app.vault.getName() || 'obsidian';
 
     if (this.parseError) {
       this.reactRoot.render(
@@ -190,29 +210,12 @@ export class YourMindView extends TextFileView {
       return;
     }
 
-    const host = createObsidianEditorHost(this.app, pluginVersion, async (doc) => {
-      if (isWriteBlocked(this.compatibility)) {
-        throw new Error(
-          this.compatibility?.reason || 'Update YourMind plugin before editing this file',
-        );
-      }
-      this.currentMap = doc;
-      const serialised = JSON.stringify(doc, null, 2) + '\n';
-      this.data = serialised;
-      this.lastSavedSerialised = serialised;
-      this.requestSave();
-    });
-
     this.reactRoot.render(
-      <MindMapEditor
+      <ObsidianEditor
         ref={this.editorRef}
-        mode="obsidian"
-        host={host}
-        docKey={`${filePath ?? 'untitled'}::${this.docSeq}`}
-        vaultId={vaultId}
-        mapPath={filePath}
-        initialMap={this.currentMap}
-        compatibility={this.compatibility}
+        host={this.host}
+        vaultName={this.app.vault.getName() || 'obsidian'}
+        document={this.document}
         isDark={this.isDark}
         isActive={this.isActiveLeaf}
       />,

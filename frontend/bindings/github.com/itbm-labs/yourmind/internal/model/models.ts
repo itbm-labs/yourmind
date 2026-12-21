@@ -33,7 +33,7 @@ export interface AttachmentPreview {
 }
 
 /**
- * MapSettings configures visual layout, lines, theme, typography, and canvas surface per map.
+ * MapSettings configures visual layout, lines, connections, theme, typography, and canvas surface per map.
  */
 export interface MapSettings {
     /**
@@ -45,6 +45,11 @@ export interface MapSettings {
      * curved | elbow | straight
      */
     "lineStyle": string;
+
+    /**
+     * ghost | spotlight | corridor | chips
+     */
+    "relationshipStyle"?: string;
 
     /**
      * mint | ocean | sunset | forest | grape | mono | custom
@@ -80,6 +85,7 @@ export interface MindMap {
     "updatedAt": string;
     "settings": MapSettings;
     "root": Node | null;
+    "relationships"?: NodeRelationship[] | null;
 }
 
 /**
@@ -174,6 +180,31 @@ export interface NodeLink {
 }
 
 /**
+ * NodeRelationship represents a visual cross-link between two distinct nodes in the same map.
+ */
+export interface NodeRelationship {
+    "id": string;
+    "fromId": string;
+    "toId": string;
+    "label"?: string;
+
+    /**
+     * forward | backward | both | none
+     */
+    "direction"?: string;
+
+    /**
+     * optional hex colour override; empty blends endpoint colours
+     */
+    "color"?: string;
+
+    /**
+     * optional perpendicular curve offset in world pixels
+     */
+    "curveOffset"?: number;
+}
+
+/**
  * ObsidianStatus summarises Obsidian detection and plugin status across all discovered vaults.
  */
 export interface ObsidianStatus {
@@ -222,6 +253,21 @@ export interface OpenMapResponse {
 }
 
 /**
+ * ReleaseNote describes the changes in one published release.
+ */
+export interface ReleaseNote {
+    "version": string;
+    "name"?: string;
+
+    /**
+     * Markdown
+     */
+    "notes"?: string;
+    "publishedAt"?: string;
+    "url"?: string;
+}
+
+/**
  * TreeEntry represents a folder or mind map file inside a vault's folder tree.
  */
 export interface TreeEntry {
@@ -248,7 +294,16 @@ export interface UpdateStatus {
     "currentVersion": string;
     "latestVersion"?: string;
     "releaseName"?: string;
-    "releaseNotes"?: string;
+
+    /**
+     * Releases holds every release after CurrentVersion, newest first.
+     */
+    "releases"?: ReleaseNote[] | null;
+
+    /**
+     * ReleasesIncomplete is true when the full release history could not be loaded.
+     */
+    "releasesIncomplete"?: boolean;
     "publishedAt"?: string;
     "releaseUrl"?: string;
     "assetName"?: string;

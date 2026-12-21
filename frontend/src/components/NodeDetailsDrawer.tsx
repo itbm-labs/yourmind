@@ -49,7 +49,9 @@ import type {
 } from '../types/mindmap';
 import type { PositionedNode } from '../state/layoutEngine';
 import { isSafeExternalUrl } from '../state/exportImport';
-import { generateDetailId, toggleMarkdownTaskLine } from '../state/treeOps';
+import { errorMessage } from '../state/errors';
+import { generateDetailId } from '../state/ids';
+import { toggleMarkdownTaskLine } from '../state/treeOps';
 import { MarkdownView } from './MarkdownView';
 
 export interface NodeDetailsDrawerHandle {
@@ -64,6 +66,7 @@ interface NodeDetailsDrawerProps {
   isDesktopRuntime: boolean;
   readOnly?: boolean;
   onUpdateNode: (canonicalNodeId: string, patch: Partial<MindNode>) => void;
+  onAddAttachments: (canonicalNodeId: string, added: NodeAttachment[]) => void;
   onOpenExternalUrl: (url: string) => void;
   onPickAttachments: () => Promise<NodeAttachment[]>;
   onAttachFileBytes: (fileName: string, dataBase64: string) => Promise<NodeAttachment | null>;
@@ -76,7 +79,9 @@ interface NodeDetailsDrawerProps {
 }
 
 const MAX_DROP_BYTES = 25 * 1024 * 1024;
-const previewCache = new Map<string, AttachmentPreview>();
+const LINE_PREFIXES = { heading: '### ', bullet: '- ', task: '- [ ] ' } as const;
+
+type MarkdownFormat = keyof typeof LINE_PREFIXES | 'bold' | 'italic' | 'code' | 'link';
 
 function formatFileSize(bytes?: number): string {
   if (!bytes || bytes <= 0) return '0 B';
@@ -175,6 +180,7 @@ export const NodeDetailsDrawer = forwardRef<NodeDetailsDrawerHandle, NodeDetails
       isDesktopRuntime,
       readOnly = false,
       onUpdateNode,
+      onAddAttachments,
       onOpenExternalUrl,
       onPickAttachments,
       onAttachFileBytes,
@@ -260,6 +266,14 @@ export const NodeDetailsDrawer = forwardRef<NodeDetailsDrawerHandle, NodeDetails
 
     useImperativeHandle(ref, () => ({ flushPendingNote }), [flushPendingNote]);
 
+    const resetLinkForm = useCallback(() => {
+      setLinkFormOpen(false);
+      setEditingLinkId(null);
+      setLinkUrlInput('');
+      setLinkTitleInput('');
+      setLinkError(null);
+    }, []);
+
     // Sync local state when selected node switches or external undo/redo updates note.
     useEffect(() => {
       if (prevNodeIdRef.current !== canonicalId) {
@@ -270,11 +284,7 @@ export const NodeDetailsDrawer = forwardRef<NodeDetailsDrawerHandle, NodeDetails
         setDraftNodeId(canonicalId);
         setNoteDraft(savedNote);
         setNoteMode(savedNote.trim().length > 0 ? 'preview' : 'write');
-        setLinkFormOpen(false);
-        setEditingLinkId(null);
-        setLinkUrlInput('');
-        setLinkTitleInput('');
-        setLinkError(null);
+        resetLinkForm();
         setLightboxAtt(null);
         return;
       }
@@ -287,7 +297,7 @@ export const NodeDetailsDrawer = forwardRef<NodeDetailsDrawerHandle, NodeDetails
           setNoteDraft(savedNote);
         }
       }
-    }, [canonicalId, savedNote, flushPendingNote]);
+    }, [canonicalId, savedNote, flushPendingNote, resetLinkForm]);
 
     // Flush any unsaved note draft cleanly on unmount.
     useEffect(() => {
@@ -322,25 +332,19 @@ export const NodeDetailsDrawer = forwardRef<NodeDetailsDrawerHandle, NodeDetails
       if (!vaultId || attachments.length === 0) return;
       let cancelled = false;
 
-      const missingPaths: string[] = [];
-      for (const att of attachments) {
-        if (!previewCache.has(`${vaultId}::${att.path}`)) {
-          missingPaths.push(att.path);
-        }
-      }
-      if (missingPaths.length === 0) return;
+      // Check missing files again, because they may have been restored since.
+      const pathsToLoad = attachments.map((a) => a.path).filter((p) => !previews[p]?.exists);
 
       (async () => {
-        for (const relPath of missingPaths) {
-          if (cancelled) return;
+        for (const relPath of pathsToLoad) {
           try {
             const res = await onReadAttachmentPreview(relPath);
             if (cancelled) return;
-            previewCache.set(`${vaultId}::${relPath}`, res);
             setPreviews((prev) => ({ ...prev, [relPath]: res }));
           } catch {
             // Non-fatal in non-desktop preview environments
           }
+          if (cancelled) return;
         }
       })();
 
@@ -397,29 +401,37 @@ export const NodeDetailsDrawer = forwardRef<NodeDetailsDrawerHandle, NodeDetails
     );
 
     const applyMarkdownFormat = useCallback(
-      (kind: 'heading' | 'bold' | 'italic' | 'code' | 'bullet' | 'task' | 'link') => {
+      (kind: MarkdownFormat) => {
         const el = noteTextareaRef.current;
         const cur = draftRef.current.text;
         const start = el ? el.selectionStart : cur.length;
         const end = el ? el.selectionEnd : cur.length;
         const selected = cur.slice(start, end);
 
+        const commit = (nextText: string, selectionStart: number, selectionEnd: number) => {
+          scheduleNoteCommit(nextText);
+          window.requestAnimationFrame(() => {
+            el?.focus();
+            el?.setSelectionRange(selectionStart, selectionEnd);
+          });
+        };
+
+        if (kind === 'heading' || kind === 'bullet' || kind === 'task') {
+          const prefix = LINE_PREFIXES[kind];
+          const lineStart = start === 0 ? 0 : cur.lastIndexOf('\n', start - 1) + 1;
+          commit(
+            cur.slice(0, lineStart) + prefix + cur.slice(lineStart),
+            start + prefix.length,
+            end + prefix.length,
+          );
+          return;
+        }
+
         let replacement = '';
         let cursorStart = start;
         let cursorEnd = end;
 
         switch (kind) {
-          case 'heading': {
-            const lineStart = cur.lastIndexOf('\n', start - 1) + 1;
-            const prefix = '### ';
-            const next = cur.slice(0, lineStart) + prefix + cur.slice(lineStart);
-            scheduleNoteCommit(next);
-            window.requestAnimationFrame(() => {
-              el?.focus();
-              el?.setSelectionRange(start + prefix.length, end + prefix.length);
-            });
-            return;
-          }
           case 'bold': {
             const inner = selected || 'bold text';
             replacement = `**${inner}**`;
@@ -447,28 +459,6 @@ export const NodeDetailsDrawer = forwardRef<NodeDetailsDrawerHandle, NodeDetails
             }
             break;
           }
-          case 'bullet': {
-            const lineStart = cur.lastIndexOf('\n', start - 1) + 1;
-            const prefix = '- ';
-            const next = cur.slice(0, lineStart) + prefix + cur.slice(lineStart);
-            scheduleNoteCommit(next);
-            window.requestAnimationFrame(() => {
-              el?.focus();
-              el?.setSelectionRange(start + prefix.length, end + prefix.length);
-            });
-            return;
-          }
-          case 'task': {
-            const lineStart = cur.lastIndexOf('\n', start - 1) + 1;
-            const prefix = '- [ ] ';
-            const next = cur.slice(0, lineStart) + prefix + cur.slice(lineStart);
-            scheduleNoteCommit(next);
-            window.requestAnimationFrame(() => {
-              el?.focus();
-              el?.setSelectionRange(start + prefix.length, end + prefix.length);
-            });
-            return;
-          }
           case 'link': {
             const inner = selected || 'link text';
             replacement = `[${inner}](https://)`;
@@ -478,42 +468,25 @@ export const NodeDetailsDrawer = forwardRef<NodeDetailsDrawerHandle, NodeDetails
           }
         }
 
-        const next = cur.slice(0, start) + replacement + cur.slice(end);
-        scheduleNoteCommit(next);
-        window.requestAnimationFrame(() => {
-          el?.focus();
-          el?.setSelectionRange(cursorStart, cursorEnd);
-        });
+        commit(cur.slice(0, start) + replacement + cur.slice(end), cursorStart, cursorEnd);
       },
       [scheduleNoteCommit],
     );
 
+    const startWriting = () => {
+      setNoteMode('write');
+      window.setTimeout(() => noteTextareaRef.current?.focus(), 20);
+    };
+
     // --- Links CRUD ---
 
-    const openAddLinkForm = () => {
-      setEditingLinkId(null);
-      setLinkUrlInput('');
-      setLinkTitleInput('');
+    const openLinkForm = (link?: NodeLink) => {
+      setEditingLinkId(link?.id ?? null);
+      setLinkUrlInput(link?.url ?? '');
+      setLinkTitleInput(link?.title ?? '');
       setLinkError(null);
       setLinkFormOpen(true);
       window.setTimeout(() => linkUrlInputRef.current?.focus(), 20);
-    };
-
-    const openEditLinkForm = (link: NodeLink) => {
-      setEditingLinkId(link.id);
-      setLinkUrlInput(link.url);
-      setLinkTitleInput(link.title ?? '');
-      setLinkError(null);
-      setLinkFormOpen(true);
-      window.setTimeout(() => linkUrlInputRef.current?.focus(), 20);
-    };
-
-    const cancelLinkForm = () => {
-      setLinkFormOpen(false);
-      setEditingLinkId(null);
-      setLinkUrlInput('');
-      setLinkTitleInput('');
-      setLinkError(null);
     };
 
     const handleSubmitLink = (e: React.FormEvent) => {
@@ -543,7 +516,7 @@ export const NodeDetailsDrawer = forwardRef<NodeDetailsDrawerHandle, NodeDetails
             },
           ];
       onUpdateNode(canonicalId, { links: nextLinks });
-      cancelLinkForm();
+      resetLinkForm();
     };
 
     const handleDeleteLink = (linkId: string) => {
@@ -552,12 +525,13 @@ export const NodeDetailsDrawer = forwardRef<NodeDetailsDrawerHandle, NodeDetails
     };
 
     const handleCopyLinkUrl = (link: NodeLink) => {
-      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-        void navigator.clipboard.writeText(link.url).then(() => {
+      navigator.clipboard
+        ?.writeText(link.url)
+        .then(() => {
           setCopiedLinkId(link.id);
           window.setTimeout(() => setCopiedLinkId((cur) => (cur === link.id ? null : cur)), 1500);
-        });
-      }
+        })
+        .catch(() => onNotify('Could not copy the link'));
     };
 
     // --- Attachments CRUD ---
@@ -565,15 +539,14 @@ export const NodeDetailsDrawer = forwardRef<NodeDetailsDrawerHandle, NodeDetails
     const appendAttachments = useCallback(
       (added: NodeAttachment[]) => {
         if (added.length === 0) return;
-        const next = [...attachments, ...added];
-        onUpdateNode(canonicalId, { attachments: next });
+        onAddAttachments(canonicalId, added);
         onNotify(
           added.length === 1
             ? `Attached “${added[0].name}”`
             : `Attached ${added.length} files to node`,
         );
       },
-      [attachments, canonicalId, onNotify, onUpdateNode],
+      [canonicalId, onAddAttachments, onNotify],
     );
 
     const handleUploadBrowserFiles = useCallback(
@@ -582,24 +555,24 @@ export const NodeDetailsDrawer = forwardRef<NodeDetailsDrawerHandle, NodeDetails
         if (files.length === 0) return;
         setUploadingAttachments(true);
         const added: NodeAttachment[] = [];
-        try {
-          for (const file of files) {
-            if (file.size > MAX_DROP_BYTES) {
-              onNotify(`“${file.name}” exceeds the 25 MiB drag-and-drop limit (use Attach… instead)`);
-              continue;
-            }
+        let failure = '';
+        for (const file of files) {
+          if (file.size > MAX_DROP_BYTES) {
+            onNotify(`“${file.name}” exceeds the 25 MiB drag-and-drop limit (use Attach… instead)`);
+            continue;
+          }
+          try {
             const b64 = await fileToBase64(file);
             const created = await onAttachFileBytes(file.name || 'attachment', b64);
-            if (created) {
-              added.push(created);
-            }
+            if (created) added.push(created);
+          } catch (err) {
+            failure = errorMessage(err, `Failed to attach “${file.name}”`);
           }
-          appendAttachments(added);
-        } catch (err) {
-          onNotify(err instanceof Error ? err.message : 'Failed to attach file');
-        } finally {
-          setUploadingAttachments(false);
         }
+        // Keep the files that did copy, so that none are left in the vault without a node.
+        appendAttachments(added);
+        if (failure) onNotify(failure);
+        setUploadingAttachments(false);
       },
       [appendAttachments, onAttachFileBytes, onNotify],
     );
@@ -615,7 +588,7 @@ export const NodeDetailsDrawer = forwardRef<NodeDetailsDrawerHandle, NodeDetails
         const added = await onPickAttachments();
         appendAttachments(added);
       } catch (err) {
-        onNotify(err instanceof Error ? err.message : 'Failed to attach files');
+        onNotify(errorMessage(err, 'Failed to attach files'));
       } finally {
         setUploadingAttachments(false);
       }
@@ -729,10 +702,7 @@ export const NodeDetailsDrawer = forwardRef<NodeDetailsDrawerHandle, NodeDetails
                       type="button"
                       id="btn-note-write"
                       className={`details-mode-btn ${noteMode === 'write' ? 'active' : ''}`}
-                      onClick={() => {
-                        setNoteMode('write');
-                        window.setTimeout(() => noteTextareaRef.current?.focus(), 20);
-                      }}
+                      onClick={startWriting}
                     >
                       <Pencil size={11.5} />
                       <span>Edit</span>
@@ -870,14 +840,7 @@ export const NodeDetailsDrawer = forwardRef<NodeDetailsDrawerHandle, NodeDetails
                 <div
                   className="md-preview-card"
                   title={readOnly ? undefined : 'Double-click to edit Markdown'}
-                  onDoubleClick={
-                    readOnly
-                      ? undefined
-                      : () => {
-                          setNoteMode('write');
-                          window.setTimeout(() => noteTextareaRef.current?.focus(), 20);
-                        }
-                  }
+                  onDoubleClick={readOnly ? undefined : startWriting}
                 >
                   <MarkdownView
                     content={noteDraft}
@@ -891,10 +854,7 @@ export const NodeDetailsDrawer = forwardRef<NodeDetailsDrawerHandle, NodeDetails
                 <button
                   type="button"
                   className="details-empty-btn"
-                  onClick={() => {
-                    setNoteMode('write');
-                    window.setTimeout(() => noteTextareaRef.current?.focus(), 20);
-                  }}
+                  onClick={startWriting}
                 >
                   <Pencil size={13} />
                   <span>Add Markdown notes to this node…</span>
@@ -915,7 +875,7 @@ export const NodeDetailsDrawer = forwardRef<NodeDetailsDrawerHandle, NodeDetails
                     type="button"
                     id="btn-add-node-link"
                     className="details-action-btn"
-                    onClick={openAddLinkForm}
+                    onClick={() => openLinkForm()}
                   >
                     <Plus size={12.5} />
                     <span>Add</span>
@@ -940,7 +900,7 @@ export const NodeDetailsDrawer = forwardRef<NodeDetailsDrawerHandle, NodeDetails
                       if (e.key === 'Escape') {
                         e.preventDefault();
                         e.stopPropagation();
-                        cancelLinkForm();
+                        resetLinkForm();
                       }
                     }}
                   />
@@ -955,7 +915,7 @@ export const NodeDetailsDrawer = forwardRef<NodeDetailsDrawerHandle, NodeDetails
                       if (e.key === 'Escape') {
                         e.preventDefault();
                         e.stopPropagation();
-                        cancelLinkForm();
+                        resetLinkForm();
                       }
                     }}
                   />
@@ -964,7 +924,7 @@ export const NodeDetailsDrawer = forwardRef<NodeDetailsDrawerHandle, NodeDetails
                     <button
                       type="button"
                       className="btn-secondary compact-btn"
-                      onClick={cancelLinkForm}
+                      onClick={resetLinkForm}
                     >
                       Cancel
                     </button>
@@ -1014,7 +974,7 @@ export const NodeDetailsDrawer = forwardRef<NodeDetailsDrawerHandle, NodeDetails
                                 type="button"
                                 className="tree-mini-btn"
                                 title="Edit link"
-                                onClick={() => openEditLinkForm(link)}
+                                onClick={() => openLinkForm(link)}
                               >
                                 <Pencil size={12.5} />
                               </button>
@@ -1111,7 +1071,7 @@ export const NodeDetailsDrawer = forwardRef<NodeDetailsDrawerHandle, NodeDetails
               {attachments.length > 0 ? (
                 <div className="details-item-list">
                   {attachments.map((att) => {
-                    const preview = previews[att.path] ?? previewCache.get(`${vaultId}::${att.path}`);
+                    const preview = previews[att.path];
                     const isImg = isImageAttachment(att);
                     const missing = preview !== undefined && !preview.exists;
                     const thumbUrl = preview?.dataUrl;

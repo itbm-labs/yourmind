@@ -1,15 +1,17 @@
 import React from 'react';
-import { CornerDownRight, Maximize2, Minus, Plus } from 'lucide-react';
+import { ArrowUpRight, CornerDownRight, Maximize2, Minus, Plus } from 'lucide-react';
 
 interface BottomBarProps {
   zoom: number;
   readOnly?: boolean;
   canAddSibling: boolean;
+  isConnecting: boolean;
   sidebarOpen: boolean;
   inspectorOpen: boolean;
   detailsOpen: boolean;
   onAddChild: () => void;
   onAddSibling: () => void;
+  onStartConnect: () => void;
   onZoomIn: () => void;
   onZoomOut: () => void;
   onResetZoom: () => void;
@@ -20,11 +22,13 @@ export const BottomBar: React.FC<BottomBarProps> = ({
   zoom,
   readOnly = false,
   canAddSibling,
+  isConnecting,
   sidebarOpen,
   inspectorOpen,
   detailsOpen,
   onAddChild,
   onAddSibling,
+  onStartConnect,
   onZoomIn,
   onZoomOut,
   onResetZoom,
@@ -62,6 +66,16 @@ export const BottomBar: React.FC<BottomBarProps> = ({
           >
             <Plus size={15} />
             <span>Sibling</span>
+          </button>
+
+          <button
+            id="btn-connect-node"
+            className={`icon-btn ${isConnecting ? 'active' : ''}`}
+            title={isConnecting ? 'Cancel connect mode (Esc)' : 'Connect to another node (Ctrl+Shift+L)'}
+            onClick={onStartConnect}
+          >
+            <ArrowUpRight size={15} />
+            <span>Connect</span>
           </button>
 
           <div className="topbar-divider" />

@@ -9,6 +9,7 @@
     "build:dev": "tsc -b && vite build --minify false --mode development && npm run build:obsidian",
     "build": "tsc -b && vite build --mode production && npm run build:obsidian",
     "lint": "oxlint",
+    "test": "vitest run",
     "preview": "vite preview"
   },
   "dependencies": {
@@ -26,6 +27,7 @@
     "obsidian": "^1.16.0",
     "oxlint": "^1.94.0",
     "typescript": "~7.0.2",
-    "vite": "^8.4.0"
+    "vite": "^8.4.0",
+    "vitest": "^5.1.2"
   }
 }

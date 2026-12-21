@@ -1,3 +1,4 @@
+// Package model defines the data types shared by the vault service, the updater, and the frontend.
 package model
 
 import "strings"
@@ -63,25 +64,38 @@ func StripAllMapSuffixes(name string) string {
 
 // MindMap is the top-level document stored as a plain JSON file inside a vault folder.
 type MindMap struct {
-	Version       int         `json:"version"`
-	AppVersion    string      `json:"appVersion,omitempty"`
-	MinAppVersion string      `json:"minAppVersion,omitempty"`
-	ID            string      `json:"id"`
-	Title         string      `json:"title"`
-	CreatedAt     string      `json:"createdAt"`
-	UpdatedAt     string      `json:"updatedAt"`
-	Settings      MapSettings `json:"settings"`
-	Root          *Node       `json:"root"`
+	Version       int                `json:"version"`
+	AppVersion    string             `json:"appVersion,omitempty"`
+	MinAppVersion string             `json:"minAppVersion,omitempty"`
+	ID            string             `json:"id"`
+	Title         string             `json:"title"`
+	CreatedAt     string             `json:"createdAt"`
+	UpdatedAt     string             `json:"updatedAt"`
+	Settings      MapSettings        `json:"settings"`
+	Root          *Node              `json:"root"`
+	Relationships []NodeRelationship `json:"relationships,omitempty"`
 }
 
-// MapSettings configures visual layout, lines, theme, typography, and canvas surface per map.
+// MapSettings configures visual layout, lines, connections, theme, typography, and canvas surface per map.
 type MapSettings struct {
-	Layout        string   `json:"layout"`                  // mindmap | right-tree | left-tree | org-down | org-up | radial
-	LineStyle     string   `json:"lineStyle"`               // curved | elbow | straight
-	Theme         string   `json:"theme"`                   // mint | ocean | sunset | forest | grape | mono | custom
-	CustomPalette []string `json:"customPalette,omitempty"` // 8 hex colours when customised
-	Font          string   `json:"font"`                    // inter | serif | mono
-	Background    string   `json:"background"`              // dots | grid | plain
+	Layout            string   `json:"layout"`                      // mindmap | right-tree | left-tree | org-down | org-up | radial
+	LineStyle         string   `json:"lineStyle"`                   // curved | elbow | straight
+	RelationshipStyle string   `json:"relationshipStyle,omitempty"` // ghost | spotlight | corridor | chips
+	Theme             string   `json:"theme"`                       // mint | ocean | sunset | forest | grape | mono | custom
+	CustomPalette     []string `json:"customPalette,omitempty"`     // 8 hex colours when customised
+	Font              string   `json:"font"`                        // inter | serif | mono
+	Background        string   `json:"background"`                  // dots | grid | plain
+}
+
+// NodeRelationship represents a visual cross-link between two distinct nodes in the same map.
+type NodeRelationship struct {
+	ID          string  `json:"id"`
+	FromID      string  `json:"fromId"`
+	ToID        string  `json:"toId"`
+	Label       string  `json:"label,omitempty"`
+	Direction   string  `json:"direction,omitempty"`   // forward | backward | both | none
+	Color       string  `json:"color,omitempty"`       // optional hex colour override; empty blends endpoint colours
+	CurveOffset float64 `json:"curveOffset,omitempty"` // optional perpendicular curve offset in world pixels
 }
 
 // NodeLink represents an external URL (http, https, or mailto) attached to a mind map node.
@@ -178,23 +192,35 @@ type AppState struct {
 	DismissedObsidianVaults []string    `json:"dismissedObsidianVaults,omitempty"`
 }
 
+// ReleaseNote describes the changes in one published release.
+type ReleaseNote struct {
+	Version     string `json:"version"`
+	Name        string `json:"name,omitempty"`
+	Notes       string `json:"notes,omitempty"` // Markdown
+	PublishedAt string `json:"publishedAt,omitempty"`
+	URL         string `json:"url,omitempty"`
+}
+
 // UpdateStatus describes the live status of the Wails v3 self-updater.
 type UpdateStatus struct {
 	State          string `json:"state"` // idle | checking | up-to-date | available | downloading | verifying | installing | ready | error
 	CurrentVersion string `json:"currentVersion"`
 	LatestVersion  string `json:"latestVersion,omitempty"`
 	ReleaseName    string `json:"releaseName,omitempty"`
-	ReleaseNotes   string `json:"releaseNotes,omitempty"`
-	PublishedAt    string `json:"publishedAt,omitempty"`
-	ReleaseURL     string `json:"releaseUrl,omitempty"`
-	AssetName      string `json:"assetName,omitempty"`
-	AssetSize      int64  `json:"assetSize,omitempty"`
-	CanAutoInstall bool   `json:"canAutoInstall"`
-	Downloaded     int64  `json:"downloaded,omitempty"`
-	Total          int64  `json:"total,omitempty"`
-	SkippedVersion string `json:"skippedVersion,omitempty"`
-	ErrorMessage   string `json:"errorMessage,omitempty"`
-	CheckedAt      string `json:"checkedAt,omitempty"`
+	// Releases holds every release after CurrentVersion, newest first.
+	Releases []ReleaseNote `json:"releases,omitempty"`
+	// ReleasesIncomplete is true when the full release history could not be loaded.
+	ReleasesIncomplete bool   `json:"releasesIncomplete,omitempty"`
+	PublishedAt        string `json:"publishedAt,omitempty"`
+	ReleaseURL         string `json:"releaseUrl,omitempty"`
+	AssetName          string `json:"assetName,omitempty"`
+	AssetSize          int64  `json:"assetSize,omitempty"`
+	CanAutoInstall     bool   `json:"canAutoInstall"`
+	Downloaded         int64  `json:"downloaded,omitempty"`
+	Total              int64  `json:"total,omitempty"`
+	SkippedVersion     string `json:"skippedVersion,omitempty"`
+	ErrorMessage       string `json:"errorMessage,omitempty"`
+	CheckedAt          string `json:"checkedAt,omitempty"`
 }
 
 // VersionCheck describes compatibility between a loaded map file and the running YourMind version.
@@ -220,11 +246,12 @@ type OpenMapResponse struct {
 // DefaultMapSettings returns sensible defaults for a newly created map.
 func DefaultMapSettings() MapSettings {
 	return MapSettings{
-		Layout:     "mindmap",
-		LineStyle:  "curved",
-		Theme:      "mint",
-		Font:       "inter",
-		Background: "dots",
+		Layout:            "mindmap",
+		LineStyle:         "curved",
+		RelationshipStyle: "ghost",
+		Theme:             "mint",
+		Font:              "inter",
+		Background:        "dots",
 	}
 }
 

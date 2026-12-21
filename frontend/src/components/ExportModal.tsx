@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Code2, FileJson, FileText, Image as ImageIcon, X } from 'lucide-react';
+import { errorMessage } from '../state/errors';
 import type { MindMap } from '../types/mindmap';
 import {
   exportAsJson,
@@ -36,7 +37,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
       onExported(`Exported ${map.title}.png (${scale}×)`);
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'PNG export failed');
+      setError(errorMessage(err, 'PNG export failed'));
     } finally {
       setBusy(false);
     }
@@ -50,7 +51,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
       onExported(`Exported ${map.title}.svg`);
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'SVG export failed');
+      setError(errorMessage(err, 'SVG export failed'));
     }
   };
 
@@ -62,7 +63,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
       onExported(`Exported ${map.title}.md`);
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Markdown export failed');
+      setError(errorMessage(err, 'Markdown export failed'));
     }
   };
 
@@ -74,7 +75,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
       onExported(`Exported ${map.title}.ymind`);
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'YourMind export failed');
+      setError(errorMessage(err, 'YourMind export failed'));
     }
   };
 

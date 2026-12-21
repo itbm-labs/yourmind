@@ -1,3 +1,4 @@
+// Package version reports the version and source repository of this build.
 package version
 
 import (
@@ -230,7 +231,7 @@ func readBundleShortVersion(exePath string) string {
 	if err != nil {
 		return ""
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	data, err := io.ReadAll(io.LimitReader(f, 1<<20))
 	if err != nil {

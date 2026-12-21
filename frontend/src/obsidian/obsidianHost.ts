@@ -1,4 +1,4 @@
-import { App, Modal, Notice, Platform } from 'obsidian';
+import { type App, Notice, Platform } from 'obsidian';
 import type { EditorHost } from '../api/editorHost';
 import { isSafeExternalUrl } from '../state/exportImport';
 import { CURRENT_SCHEMA_VERSION } from '../state/schemaVersion';
@@ -8,11 +8,19 @@ const ATTACHMENTS_DIR = '.yourmind/attachments';
 const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
 const MAX_PREVIEW_IMAGE_BYTES = 10 * 1024 * 1024;
 
-const BLOCKED_EXECUTABLE_EXTS = new Set([
-  '.exe', '.bat', '.cmd', '.com', '.msi', '.scr', '.pif', '.cpl',
-  '.vbs', '.vbe', '.js', '.jse', '.wsf', '.wsh', '.ps1', '.hta', '.reg',
-  '.command', '.action', '.workflow', '.app', '.pkg', '.dmg',
-  '.lnk', '.url', '.desktop', '.sh', '.csh', '.zsh', '.fish', '.ksh', '.jar',
+/** File types that run code, or point to something that does. Keep in step with `app.go`. */
+const BLOCKED_LAUNCH_EXTS = new Set([
+  // Windows
+  '.exe', '.bat', '.cmd', '.com', '.msi', '.msix', '.msixbundle', '.appx', '.appxbundle',
+  '.appinstaller', '.scr', '.pif', '.cpl', '.msc', '.vbs', '.vbe', '.js', '.jse', '.wsf', '.wsh',
+  '.ps1', '.psm1', '.hta', '.chm', '.reg', '.lnk', '.url', '.scf',
+  // macOS
+  '.command', '.tool', '.terminal', '.action', '.workflow', '.app', '.pkg', '.mpkg', '.dmg',
+  '.scpt', '.scptd', '.applescript', '.webloc', '.inetloc', '.fileloc',
+  // Linux
+  '.desktop', '.appimage', '.run', '.deb', '.rpm',
+  // Scripts and runtimes on every platform
+  '.sh', '.bash', '.csh', '.zsh', '.fish', '.ksh', '.jar', '.jnlp', '.py', '.pyw', '.rb', '.pl',
 ]);
 
 function randomHex(bytesLen: number): string {
@@ -29,6 +37,13 @@ function getFileExtension(name: string): string {
   const base = name.slice(name.lastIndexOf('/') + 1);
   const dot = base.lastIndexOf('.');
   return dot > 0 ? base.slice(dot).toLowerCase() : '';
+}
+
+function isBlockedLaunch(relPath: string): boolean {
+  // Windows ignores trailing dots and spaces, and treats text after a colon as a stream name, so
+  // "run.exe." and "run.exe::$DATA" both open run.exe.
+  const name = relPath.slice(relPath.lastIndexOf('/') + 1).split(':')[0].replace(/[. ]+$/, '');
+  return BLOCKED_LAUNCH_EXTS.has(getFileExtension(name));
 }
 
 function sanitiseAttachmentName(rawName: string): { displayName: string; storageName: string } {
@@ -114,56 +129,6 @@ function arrayBufferToBase64(buf: ArrayBuffer): string {
   return btoa(binary);
 }
 
-class ConfirmModal extends Modal {
-  private readonly titleText: string;
-  private readonly messageText: string;
-  private readonly confirmLabel: string;
-  private readonly resolveFn: (confirmed: boolean) => void;
-  private settled = false;
-
-  constructor(
-    app: App,
-    titleText: string,
-    messageText: string,
-    confirmLabel: string,
-    resolveFn: (confirmed: boolean) => void,
-  ) {
-    super(app);
-    this.titleText = titleText;
-    this.messageText = messageText;
-    this.confirmLabel = confirmLabel;
-    this.resolveFn = resolveFn;
-  }
-
-  onOpen(): void {
-    const { contentEl } = this;
-    contentEl.empty();
-    contentEl.createEl('h3', { text: this.titleText });
-    contentEl.createEl('p', { text: this.messageText });
-
-    const btnRow = contentEl.createDiv({ attr: { style: 'display:flex;justify-content:flex-end;gap:8px;margin-top:16px;' } });
-    const cancelBtn = btnRow.createEl('button', { text: 'Cancel' });
-    cancelBtn.addEventListener('click', () => {
-      this.finish(false);
-    });
-    const okBtn = btnRow.createEl('button', { text: this.confirmLabel, cls: 'mod-cta' });
-    okBtn.addEventListener('click', () => {
-      this.finish(true);
-    });
-  }
-
-  onClose(): void {
-    this.finish(false);
-  }
-
-  private finish(confirmed: boolean): void {
-    if (this.settled) return;
-    this.settled = true;
-    this.close();
-    this.resolveFn(confirmed);
-  }
-}
-
 interface ObsidianAppInternal extends App {
   openWithDefaultApp?: (path: string) => void;
   showInFolder?: (path: string) => void;
@@ -172,7 +137,7 @@ interface ObsidianAppInternal extends App {
 export function createObsidianEditorHost(
   app: App,
   pluginVersion: string,
-  onSaveDocument: (doc: MindMap) => Promise<void>,
+  onSaveDocument: (mapPath: string, doc: MindMap) => void,
 ): EditorHost {
   const ensureAttachmentsDir = async () => {
     const adapter = app.vault.adapter;
@@ -208,24 +173,17 @@ export function createObsidianEditorHost(
 
   return {
     mode: 'obsidian',
-    appVersion: pluginVersion,
     isDesktopRuntime: !Platform.isMobileApp,
 
-    async saveMap(doc: MindMap): Promise<MindMap> {
+    async saveMap(_vaultId: string, mapPath: string, doc: MindMap): Promise<MindMap> {
       const stamped: MindMap = {
         ...doc,
         version: CURRENT_SCHEMA_VERSION,
         appVersion: pluginVersion.replace(/^v/i, ''),
         updatedAt: new Date().toISOString(),
       };
-      await onSaveDocument(stamped);
+      onSaveDocument(mapPath, stamped);
       return stamped;
-    },
-
-    confirm(title: string, message: string, confirmLabel = 'Confirm'): Promise<boolean> {
-      return new Promise<boolean>((resolve) => {
-        new ConfirmModal(app, title, message, confirmLabel, resolve).open();
-      });
     },
 
     async openExternalUrl(rawUrl: string): Promise<void> {
@@ -278,12 +236,16 @@ export function createObsidianEditorHost(
       });
     },
 
-    async attachFileBytes(fileName: string, dataBase64: string): Promise<NodeAttachment | null> {
+    async attachFileBytes(
+      _vaultId: string,
+      fileName: string,
+      dataBase64: string,
+    ): Promise<NodeAttachment | null> {
       const buf = base64ToArrayBuffer(dataBase64);
       return writeAttachmentBuffer(fileName, buf);
     },
 
-    async readAttachmentPreview(relPath: string): Promise<AttachmentPreview> {
+    async readAttachmentPreview(_vaultId: string, relPath: string): Promise<AttachmentPreview> {
       if (!isSafeAttachmentRelPath(relPath)) {
         return { exists: false };
       }
@@ -313,11 +275,11 @@ export function createObsidianEditorHost(
       return { exists: true, mimeType, size };
     },
 
-    async openAttachment(relPath: string): Promise<void> {
+    async openAttachment(_vaultId: string, relPath: string): Promise<void> {
       if (!isSafeAttachmentRelPath(relPath)) {
         throw new Error('Invalid attachment path');
       }
-      if (BLOCKED_EXECUTABLE_EXTS.has(getFileExtension(relPath))) {
+      if (isBlockedLaunch(relPath)) {
         throw new Error(
           'For safety, executable or script files cannot be launched directly; use Reveal in folder instead',
         );
@@ -330,7 +292,7 @@ export function createObsidianEditorHost(
       new Notice('Opening attachments directly is only available on Obsidian desktop.');
     },
 
-    async revealAttachment(relPath: string): Promise<void> {
+    async revealAttachment(_vaultId: string, relPath: string): Promise<void> {
       if (!isSafeAttachmentRelPath(relPath)) {
         throw new Error('Invalid attachment path');
       }
