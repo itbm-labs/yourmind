@@ -214,6 +214,7 @@ export default function App() {
     handleToggleDetails,
     handleToggleInspector,
     handleManualSave,
+    handleOpenAcknowledgements,
     handleOpenExport,
     handleOpenFind,
     handleOpenPalette,
@@ -549,6 +550,7 @@ export default function App() {
           onOpenVaultModal={handleOpenVaultModal}
           onOpenShortcuts={handleOpenShortcuts}
           onOpenUpdates={handleOpenUpdates}
+          onOpenAcknowledgements={() => void handleOpenAcknowledgements()}
         />
       )}
 

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/itbm-labs/yourmind/internal/model"
@@ -28,6 +29,8 @@ type App struct {
 	openURLFn  func(string) error
 	openFileFn func(string) error
 	revealFn   func(string) error
+
+	acknowledgementsMu sync.Mutex
 }
 
 // NewApp constructs a Wails-bound App service backed by the local vault service.
@@ -45,9 +48,15 @@ func (a *App) GetState() model.AppState {
 	return a.svc.GetState()
 }
 
-// SetColorMode persists the preferred theme mode (light, dark, system).
+// SetColorMode persists the preferred theme mode (light, dark, system) and tells every open window.
 func (a *App) SetColorMode(mode string) error {
-	return a.svc.SetColorMode(mode)
+	if err := a.svc.SetColorMode(mode); err != nil {
+		return err
+	}
+	if wailsApp := application.Get(); wailsApp != nil {
+		wailsApp.Event.Emit(eventColorMode, mode)
+	}
+	return nil
 }
 
 // GetUpdateStatus returns the current state of the Wails v3 self-updater.

@@ -72,6 +72,16 @@ The [Build & Release macOS DMG](.github/workflows/macos-dmg.yml) workflow runs G
 make test
 ```
 
+### Add or update a dependency
+
+**YourMind ▸ Acknowledgements** on macOS, and **Acknowledgements** in the command palette on every platform, list the open source software that YourMind includes, with each one's licence. The Go tests fail if the list is out of date.
+
+After you change a Go module, the Go toolchain, or an npm package:
+
+1. Check the dependency's licence. Look for code that the dependency took from other projects.
+2. If the dependency is new, add it to `components` in `build/acknowledgements/components.go`. If you removed one, delete its entry.
+3. Run `make acknowledgements`, then commit `frontend/acknowledgements.html`.
+
 ## Architecture
 
 - `internal/model` — `.ymind.json` document schema, vault metadata, and folder tree types
@@ -79,5 +89,6 @@ make test
 - `internal/vault` — pure-Go local vault and folder-based filesystem service (atomic temp-file writes, path-traversal and symlink guards)
 - `internal/update` & `internal/version` — update checks against GitHub Releases, release notes, and the running version
 - `app.go` & `main.go` — Wails v3 desktop application, bound service, and native OS directory chooser
+- `build/acknowledgements` — generator for the Acknowledgements window's page, from the licences of every Go module and npm package that ships
 - `Taskfile.yml` & `build/` — Wails v3 cross-platform build configuration, icons, and platform packaging tasks
 - `frontend/` — React + TypeScript + Vanilla CSS canvas, 6-layout geometry engine, Vault Explorer, Outline, Inspector, Minimap, and Command Palette, calling Go via generated Wails v3 bindings (`frontend/bindings/`) and embedded into the desktop binary via `frontend/embed.go`

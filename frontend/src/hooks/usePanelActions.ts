@@ -1,4 +1,5 @@
 import { useCallback } from 'react';
+import { backend } from '../api/backend';
 import type { NodeDetailSection } from '../types/mindmap';
 import type { Toasts } from './useToast';
 import type { MapSession } from './useMapSession';
@@ -26,7 +27,7 @@ export function usePanelActions({
   nodes: NodeActions;
   find: Find;
 }) {
-  const { showToast } = toasts;
+  const { showToast, showError } = toasts;
   const { historyRef } = session;
   const {
     inspectorOpen,
@@ -101,6 +102,14 @@ export function usePanelActions({
     prepareToOpen();
     setShortcutsOpen(true);
   }, [prepareToOpen, setShortcutsOpen]);
+  const handleOpenAcknowledgements = useCallback(async () => {
+    prepareToOpen();
+    try {
+      await backend.openAcknowledgements();
+    } catch (err) {
+      showError(err, 'Unable to open the acknowledgements');
+    }
+  }, [prepareToOpen, showError]);
   const handleOpenVaultModal = useCallback(() => {
     prepareToOpen();
     setVaultModalOpen(true);
@@ -120,6 +129,7 @@ export function usePanelActions({
     handleToggleDetails,
     handleToggleInspector,
     handleManualSave,
+    handleOpenAcknowledgements,
     handleOpenExport,
     handleOpenFind,
     handleOpenPalette,
