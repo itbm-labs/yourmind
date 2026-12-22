@@ -289,11 +289,6 @@ func (a *App) SwitchVault(vaultID string) (model.AppState, error) {
 	return a.svc.SwitchVault(vaultID)
 }
 
-// RenameVault updates a registered vault's display label.
-func (a *App) RenameVault(vaultID, newName string) (model.AppState, error) {
-	return a.svc.RenameVault(vaultID, newName)
-}
-
 // RemoveVault unregisters a vault without deleting files on disk.
 func (a *App) RemoveVault(vaultID string) (model.AppState, error) {
 	return a.svc.RemoveVault(vaultID)

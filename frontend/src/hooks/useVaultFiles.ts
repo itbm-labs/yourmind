@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { backend } from '../api/backend';
-import { normaliseMindMap, parseJsonToMap, parseMarkdownToMap } from '../state/exportImport';
+import { parseMarkdownToMap } from '../state/markdownMap';
+import { normaliseMindMap, parseJsonToMap } from '../state/normaliseMap';
 import { createHistory } from '../state/history';
 import {
   extractTitleFromPath,

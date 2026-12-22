@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import type { LayoutType, RelationshipStyle, ThemeId, TreeEntry } from '../types/mindmap';
 import { RELATIONSHIP_STYLE_OPTIONS } from '../state/relationshipLayout';
+import { getParentFolder } from '../state/paths';
 import { COLOR_THEMES } from '../state/themes';
 import { LAYOUT_OPTIONS } from '../state/layoutOptions';
 import { LayoutIconSvg } from './LayoutIconSvg';
@@ -111,12 +112,11 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
 
     // Maps in current vault
     for (const m of flattenMaps(tree)) {
-      const folder = m.path.includes('/') ? m.path.slice(0, m.path.lastIndexOf('/')) : 'Vault root';
       actions.push({
         id: `map:${m.path}`,
         group: 'Maps in vault',
         label: m.name,
-        meta: folder,
+        meta: getParentFolder(m.path) || 'Vault root',
         icon: <GitBranch size={14} />,
         run: () => onOpenMap(m.path),
       });
@@ -138,6 +138,15 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       label: 'Switch or manage local vaults',
       icon: <FolderOpen size={14} />,
       run: onOpenVaultModal,
+    });
+
+    actions.push({
+      id: 'cmd:sidebar',
+      group: 'View & navigation',
+      label: 'Toggle vault sidebar',
+      shortcut: 'Ctrl+B',
+      icon: <PanelLeft size={14} />,
+      run: onToggleSidebar,
     });
 
     if (hasOpenMap) {
@@ -195,14 +204,6 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           shortcut: 'Ctrl+Shift+O',
           icon: <ListTree size={14} />,
           run: onToggleOutline,
-        },
-        {
-          id: 'cmd:sidebar',
-          group: 'View & navigation',
-          label: 'Toggle vault sidebar',
-          shortcut: 'Ctrl+B',
-          icon: <PanelLeft size={14} />,
-          run: onToggleSidebar,
         },
         {
           id: 'cmd:inspector',
@@ -370,21 +371,17 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
             onKeyDown={(e) => {
               e.stopPropagation();
               if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-              if (e.key === 'Escape') {
+              const isPaletteShortcut =
+                (e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'k';
+              if (e.key === 'Escape' || isPaletteShortcut) {
                 e.preventDefault();
                 onClose();
               } else if (e.key === 'ArrowDown') {
                 e.preventDefault();
-                setActiveIndex((i) => {
-                  const base = filtered.length === 0 ? 0 : Math.min(i, filtered.length - 1);
-                  return filtered.length === 0 ? 0 : Math.min(filtered.length - 1, base + 1);
-                });
+                setActiveIndex(Math.min(clampedActiveIndex + 1, Math.max(0, filtered.length - 1)));
               } else if (e.key === 'ArrowUp') {
                 e.preventDefault();
-                setActiveIndex((i) => {
-                  const base = filtered.length === 0 ? 0 : Math.min(i, filtered.length - 1);
-                  return Math.max(0, base - 1);
-                });
+                setActiveIndex(Math.max(0, clampedActiveIndex - 1));
               } else if (e.key === 'Enter') {
                 e.preventDefault();
                 runSelected();

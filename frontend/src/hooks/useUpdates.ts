@@ -41,31 +41,24 @@ export function useUpdates({
     setUpdateStatus(next);
   }, []);
 
-  const handleCheckForUpdates = useCallback(
-    async (manual: boolean) => {
-      try {
-        const st = await backend.checkForUpdates(manual);
-        applyUpdateStatus(st);
-      } catch (err) {
-        const message = errorMessage(err, 'Unable to check for updates');
-        if (manual) {
-          applyUpdateStatus({
-            ...updateStatusRef.current,
-            state: 'error',
-            errorMessage: message,
-          });
-        }
-      }
-    },
-    [applyUpdateStatus],
-  );
+  const handleCheckForUpdates = useCallback(async () => {
+    try {
+      applyUpdateStatus(await backend.checkForUpdates(true));
+    } catch (err) {
+      applyUpdateStatus({
+        ...updateStatusRef.current,
+        state: 'error',
+        errorMessage: errorMessage(err, 'Unable to check for updates'),
+      });
+    }
+  }, [applyUpdateStatus]);
 
   const handleOpenUpdates = useCallback(() => {
     commitActiveEditSync();
     setContextMenu(null);
     setUpdateModalOpen(true);
     if (updateStatusRef.current.state === 'idle') {
-      void handleCheckForUpdates(true);
+      void handleCheckForUpdates();
     }
   }, [commitActiveEditSync, handleCheckForUpdates, setContextMenu, setUpdateModalOpen]);
 
@@ -116,7 +109,6 @@ export function useUpdates({
     async (ver: string) => {
       try {
         await backend.skipUpdateVersion(ver);
-        setAppState((prev) => (prev ? { ...prev, skippedVersion: ver } : prev));
         const st = await backend.getUpdateStatus().catch(() => null);
         if (st) applyUpdateStatus(st);
         setUpdateModalOpen(false);
@@ -125,7 +117,7 @@ export function useUpdates({
         showError(err, 'Could not skip version');
       }
     },
-    [applyUpdateStatus, setAppState, setUpdateModalOpen, showError, showToast],
+    [applyUpdateStatus, setUpdateModalOpen, showError, showToast],
   );
 
   const handleToggleAutoCheckUpdates = useCallback(async (enabled: boolean) => {

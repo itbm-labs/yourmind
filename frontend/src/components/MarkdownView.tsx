@@ -1,11 +1,11 @@
 import React, { useMemo, useState } from 'react';
 import { Check, Copy, ExternalLink } from 'lucide-react';
-import { isSafeExternalUrl } from '../state/exportImport';
+import { isSafeExternalUrl } from '../state/normaliseMap';
 
 interface MarkdownViewProps {
   content: string;
   onOpenUrl: (url: string) => void;
-  onToggleTask?: (lineIndex: number, nextChecked: boolean) => void;
+  onToggleTask?: (lineIndex: number) => void;
 }
 
 type TableAlign = 'left' | 'center' | 'right';
@@ -86,7 +86,7 @@ function countIndent(raw: string): number {
 const LIST_ITEM_RE = /^([ \t]*)(?:([-*+])|(\d{1,9})([.)]))[ \t]+(.*)$/;
 const TASK_PREFIX_RE = /^\[([ xX])\][ \t]+(.*)$/;
 const FENCE_OPEN_RE = /^[ \t]{0,3}(`{3,}|~{3,})([^\n]*)$/;
-const HEADING_RE = /^[ \t]{0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*#*$/;
+const HEADING_RE = /^[ \t]{0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/;
 const HR_RE = /^[ \t]{0,3}(?:(\*[ \t]*){3,}|(-[ \t]*){3,}|(_[ \t]*){3,})$/;
 
 function isBlockStart(lines: string[], idx: number): boolean {
@@ -588,12 +588,10 @@ const CodeBlock: React.FC<{ lang: string; code: string }> = ({ lang, code }) => 
 
   const handleCopy = (e: React.MouseEvent) => {
     e.stopPropagation();
-    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(code).then(() => {
-        setCopied(true);
-        window.setTimeout(() => setCopied(false), 1600);
-      });
-    }
+    void navigator.clipboard?.writeText(code).then(() => {
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1600);
+    });
   };
 
   return (
@@ -623,7 +621,7 @@ export const MarkdownView: React.FC<MarkdownViewProps> = ({
   onToggleTask,
 }) => {
   const blocks = useMemo(() => {
-    const normalised = (content ?? '').replace(/\r\n/g, '\n');
+    const normalised = content.replace(/\r\n/g, '\n');
     return parseBlocks(normalised.split('\n'), 0, 0);
   }, [content]);
 
@@ -646,7 +644,7 @@ export const MarkdownView: React.FC<MarkdownViewProps> = ({
                 disabled={!onToggleTask}
                 onChange={(e) => {
                   e.stopPropagation();
-                  onToggleTask?.(item.lineIndex, e.target.checked);
+                  onToggleTask?.(item.lineIndex);
                 }}
               />
               <span>{renderInline(item.text, onOpenUrl, itemKey)}</span>

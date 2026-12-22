@@ -33,6 +33,8 @@ const (
 	checksumAssetName  = "checksums.txt"
 )
 
+var errNotInitialised = errors.New("updater is not initialised")
+
 // Options configures a Manager instance. Zero values use production defaults
 // targeting github.com/itbm-labs/yourmind and version.Current().
 type Options struct {
@@ -74,7 +76,7 @@ func NewManager(store *config.Store, opts Options) *Manager {
 
 	var skipped string
 	if store != nil {
-		skipped = strings.TrimPrefix(strings.TrimSpace(store.Snapshot().SkippedVersion), "v")
+		skipped = trimVersion(store.Snapshot().SkippedVersion)
 	}
 
 	return &Manager{
@@ -208,7 +210,7 @@ func (m *Manager) subscribeEvents(onEvent func(name string, cb func(payload any)
 	})
 
 	onEvent(updater.EventDownloadProgress, func(payload any) {
-		prog := decodeProgress(payload)
+		prog := decodePayload[updater.Progress](payload)
 		if prog == nil {
 			return
 		}
@@ -246,7 +248,7 @@ func (m *Manager) subscribeEvents(onEvent func(name string, cb func(payload any)
 	})
 
 	onEvent(updater.EventError, func(payload any) {
-		info := decodeErrorInfo(payload)
+		info := decodePayload[updater.ErrorInfo](payload)
 		msg := "Update failed"
 		if info != nil && strings.TrimSpace(info.Message) != "" {
 			msg = info.Message
@@ -275,7 +277,7 @@ func (m *Manager) Check(ctx context.Context, manual bool) (model.UpdateStatus, e
 	savedSkipped := m.status.SkippedVersion
 	m.mu.RUnlock()
 	if u == nil {
-		return m.GetStatus(), errors.New("updater is not initialised")
+		return m.GetStatus(), errNotInitialised
 	}
 
 	if manual && savedSkipped != "" {
@@ -317,7 +319,7 @@ func (m *Manager) DownloadAndInstall(ctx context.Context) (model.UpdateStatus, e
 	canAuto := m.status.CanAutoInstall
 	m.mu.RUnlock()
 	if u == nil {
-		return m.GetStatus(), errors.New("updater is not initialised")
+		return m.GetStatus(), errNotInitialised
 	}
 	if !canAuto {
 		return m.GetStatus(), errors.New("this release does not include an auto-install archive for this platform; please download it from GitHub")
@@ -348,7 +350,7 @@ func (m *Manager) RestartToApply(ctx context.Context) error {
 	u := m.updater
 	m.mu.RUnlock()
 	if u == nil {
-		return errors.New("updater is not initialised")
+		return errNotInitialised
 	}
 	return u.Restart(ctx)
 }
@@ -356,7 +358,7 @@ func (m *Manager) RestartToApply(ctx context.Context) error {
 // SkipVersion persists a skipped version and tells Wails v3's Updater to ignore
 // it during automatic background checks.
 func (m *Manager) SkipVersion(ver string) error {
-	clean := strings.TrimPrefix(strings.TrimSpace(ver), "v")
+	clean := trimVersion(ver)
 	if m.store != nil {
 		if err := m.store.Update(func(cfg *model.AppConfig) error {
 			cfg.SkippedVersion = clean
@@ -632,7 +634,7 @@ func applyReleaseToStatus(st *model.UpdateStatus, rel *updater.Release) {
 	if rel == nil {
 		return
 	}
-	st.LatestVersion = strings.TrimPrefix(strings.TrimSpace(rel.Version), "v")
+	st.LatestVersion = trimVersion(rel.Version)
 	st.ReleaseName = rel.Name
 	if !rel.PublishedAt.IsZero() {
 		st.PublishedAt = rel.PublishedAt.UTC().Format(time.RFC3339)
@@ -655,68 +657,33 @@ func applyReleaseToStatus(st *model.UpdateStatus, rel *updater.Release) {
 }
 
 func decodeRelease(payload any) *updater.Release {
-	switch v := payload.(type) {
-	case *updater.Release:
-		return v
-	case updater.Release:
-		cp := v
-		return &cp
-	case []any:
-		if len(v) > 0 {
-			return decodeRelease(v[0])
-		}
-	}
-	raw, err := json.Marshal(payload)
-	if err != nil {
+	rel := decodePayload[updater.Release](payload)
+	if rel == nil || rel.Version == "" {
 		return nil
 	}
-	var rel updater.Release
-	if err := json.Unmarshal(raw, &rel); err != nil || rel.Version == "" {
-		return nil
-	}
-	return &rel
+	return rel
 }
 
-func decodeProgress(payload any) *updater.Progress {
+// decodePayload reads an event payload that arrives as a T, a *T, a list whose
+// first item is one of those, or any value with the same JSON form.
+func decodePayload[T any](payload any) *T {
 	switch v := payload.(type) {
-	case updater.Progress:
+	case T:
 		return &v
-	case *updater.Progress:
+	case *T:
 		return v
 	case []any:
 		if len(v) > 0 {
-			return decodeProgress(v[0])
+			return decodePayload[T](v[0])
 		}
 	}
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		return nil
 	}
-	var p updater.Progress
-	if err := json.Unmarshal(raw, &p); err != nil {
+	var out T
+	if err := json.Unmarshal(raw, &out); err != nil {
 		return nil
 	}
-	return &p
-}
-
-func decodeErrorInfo(payload any) *updater.ErrorInfo {
-	switch v := payload.(type) {
-	case updater.ErrorInfo:
-		return &v
-	case *updater.ErrorInfo:
-		return v
-	case []any:
-		if len(v) > 0 {
-			return decodeErrorInfo(v[0])
-		}
-	}
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		return nil
-	}
-	var info updater.ErrorInfo
-	if err := json.Unmarshal(raw, &info); err != nil {
-		return nil
-	}
-	return &info
+	return &out
 }

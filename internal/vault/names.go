@@ -69,12 +69,12 @@ func normaliseRelPath(rel string) (string, error) {
 	if strings.ContainsRune(rel, '\x00') {
 		return "", errors.New("invalid path: contains NUL byte")
 	}
-	trimmed := strings.TrimSpace(rel)
-	if trimmed == "" {
+	// A name on disk can start or end with a space, so only an all-blank path counts as empty.
+	if strings.TrimSpace(rel) == "" {
 		return "", nil
 	}
-	replaced := strings.ReplaceAll(trimmed, "\\", "/")
-	if strings.HasPrefix(replaced, "/") || filepath.IsAbs(trimmed) {
+	replaced := strings.ReplaceAll(rel, "\\", "/")
+	if strings.HasPrefix(replaced, "/") || filepath.IsAbs(rel) {
 		return "", errors.New("invalid path: must be relative to vault root")
 	}
 	// Permit a single trailing slash on folder paths, but reject "//".
@@ -88,9 +88,7 @@ func normaliseRelPath(rel string) (string, error) {
 		if seg == "" {
 			return "", errors.New("invalid path: empty path segment")
 		}
-		if seg == "." || seg == ".." {
-			return "", errors.New("invalid path: traversal segments are not allowed")
-		}
+		// This also rejects the "." and ".." traversal segments.
 		if strings.HasPrefix(seg, ".") {
 			return "", errors.New("invalid path: dot-prefixed segments are not allowed")
 		}

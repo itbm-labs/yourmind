@@ -169,13 +169,6 @@ export function RenameEntry(vaultID: string, relPath: string, newName: string): 
 }
 
 /**
- * RenameVault updates a registered vault's display label.
- */
-export function RenameVault(vaultID: string, newName: string): $CancellablePromise<model$0.AppState> {
-    return $Call.ByID(2938942589, vaultID, newName);
-}
-
-/**
  * RestartToApplyUpdate spawns the Wails v3 swap helper and restarts YourMind into the new version.
  */
 export function RestartToApplyUpdate(): $CancellablePromise<void> {

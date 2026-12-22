@@ -118,10 +118,8 @@ interface ContextMenuProps {
   onOpenPalette: () => void;
 }
 
-function isMac(): boolean {
-  if (typeof navigator === 'undefined') return false;
-  return /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
-}
+const IS_MAC = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
+const MODIFIER_KEYS = ['Alt', 'Control', 'Meta', 'Shift'];
 
 export const ContextMenu: React.FC<ContextMenuProps> = ({
   menu,
@@ -161,11 +159,10 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
   const [pos, setPos] = useState<{ left: number; top: number }>({ left: menu.x, top: menu.y });
   const [activeIdx, setActiveIdx] = useState<number>(-1);
 
-  const mac = isMac();
-  const mod = mac ? '⌘' : 'Ctrl+';
-  const shift = mac ? '⇧' : 'Shift+';
-  const delKey = mac ? '⌫' : 'Del';
-  const enterKey = mac ? '⏎' : 'Enter';
+  const mod = IS_MAC ? '⌘' : 'Ctrl+';
+  const shift = IS_MAC ? '⇧' : 'Shift+';
+  const delKey = IS_MAC ? '⌫' : 'Del';
+  const enterKey = IS_MAC ? '⏎' : 'Enter';
 
   const rows: MenuRow[] =
     menu.kind === 'node'
@@ -456,6 +453,9 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
         const item = actionableItems[activeIdx];
         onClose();
         item.run();
+      } else if (!MODIFIER_KEYS.includes(e.key)) {
+        // Let the app handle the key, because the menu lists shortcuts for the same node.
+        onClose();
       }
     };
 

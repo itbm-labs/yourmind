@@ -20,6 +20,7 @@ import {
   Undo2,
 } from 'lucide-react';
 import { LAYOUT_OPTIONS } from '../state/layoutOptions';
+import { getParentFolder } from '../state/paths';
 import { LayoutIconSvg } from './LayoutIconSvg';
 import type { ColorMode, LayoutType, SaveStatus, UpdateStatus } from '../types/mindmap';
 
@@ -41,7 +42,7 @@ interface TopBarProps {
   updateStatus: UpdateStatus | null;
   onToggleSidebar: () => void;
   onToggleOutline: () => void;
-  onRenameMapTitle: (newTitle: string) => Promise<boolean> | void;
+  onRenameMapTitle: (newTitle: string) => void;
   onRetrySave?: () => void;
   onUndo: () => void;
   onRedo: () => void;
@@ -117,11 +118,7 @@ export const TopBar: React.FC<TopBarProps> = ({
     return () => window.removeEventListener('mousedown', close);
   }, [layoutMenuOpen]);
 
-  const folderLabel = (() => {
-    if (!mapPath) return '';
-    const idx = mapPath.lastIndexOf('/');
-    return idx > 0 ? mapPath.slice(0, idx) : '';
-  })();
+  const folderLabel = getParentFolder(mapPath ?? '');
 
   const activeLayoutMeta = LAYOUT_OPTIONS.find((l) => l.id === layout) ?? LAYOUT_OPTIONS[0];
 
@@ -131,23 +128,12 @@ export const TopBar: React.FC<TopBarProps> = ({
     setEditingForPath(mapPath);
   };
 
-  const commitTitle = async () => {
+  const commitTitle = () => {
     if (titleCommittedRef.current) return;
     titleCommittedRef.current = true;
     setEditingForPath(null);
     const trimmed = titleDraft.trim();
-    if (trimmed && trimmed !== mapTitle) {
-      try {
-        const ok = await onRenameMapTitle(trimmed);
-        if (ok === false) {
-          setTitleDraft(mapTitle ?? '');
-        }
-      } catch {
-        setTitleDraft(mapTitle ?? '');
-      }
-    } else {
-      setTitleDraft(mapTitle ?? '');
-    }
+    if (trimmed && trimmed !== mapTitle) onRenameMapTitle(trimmed);
   };
 
   const themeIcon =

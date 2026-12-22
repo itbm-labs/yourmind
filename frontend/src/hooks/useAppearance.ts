@@ -13,10 +13,8 @@ function resolveIsDark(mode: ColorMode, systemDark: boolean): boolean {
 export function useAppearance(files: VaultFiles) {
   const { appState, setAppState } = files;
 
-  const [systemDark, setSystemDark] = useState(() =>
-    typeof window !== 'undefined' && window.matchMedia
-      ? window.matchMedia('(prefers-color-scheme: dark)').matches
-      : false,
+  const [systemDark, setSystemDark] = useState(
+    () => window.matchMedia('(prefers-color-scheme: dark)').matches,
   );
 
   useEffect(() => {

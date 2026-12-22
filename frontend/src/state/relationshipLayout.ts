@@ -8,7 +8,7 @@ import type {
 } from '../types/mindmap';
 import type { Bounds, LayoutResult, PositionedNode } from './layoutEngine';
 import { sanitiseHexColor } from './themes';
-import { buildNodeIndex, getPathToNode } from './treeOps';
+import { buildNodeIndex, getPathToNode, relationshipArrow, reverseDirection } from './treeOps';
 
 type NodeFace = 'right' | 'left' | 'top' | 'bottom';
 
@@ -87,13 +87,10 @@ export interface RoutedRelationship {
 
 export interface PortalChipItem {
   rel: NodeRelationship;
-  hostNode: PositionedNode;
-  partnerNode: PositionedNode;
   partnerId: string;
   partnerLabel: string;
   partnerColor: string;
-  arrowGlyph: '→' | '←' | '↔' | '·';
-  isCollapsedTarget: boolean;
+  arrowGlyph: string;
 }
 
 export interface RelationshipLayoutResult {
@@ -206,55 +203,23 @@ function buildCubicControlPoints(
   if (fromFace === toFace) {
     // Outer sweep around intervening obstacles when exiting and entering the same face side
     const sweepPad = clamp(dist * 0.24, 34, 96);
-    if (fromFace === 'right') {
-      const minY = Math.min(fromNode.y, toNode.y) - 12;
-      const maxY = Math.max(fromNode.y + fromNode.h, toNode.y + toNode.h) + 12;
-      let maxRight = Math.max(p0.x, p3.x);
-      for (const obs of obstacles) {
-        if (obs.y + obs.h >= minY && obs.y <= maxY) {
-          maxRight = Math.max(maxRight, obs.x + obs.w);
-        }
-      }
-      const archX = maxRight + sweepPad;
-      c1 = { x: archX, y: p0.y };
-      c2 = { x: archX, y: p3.y };
-    } else if (fromFace === 'left') {
-      const minY = Math.min(fromNode.y, toNode.y) - 12;
-      const maxY = Math.max(fromNode.y + fromNode.h, toNode.y + toNode.h) + 12;
-      let minLeft = Math.min(p0.x, p3.x);
-      for (const obs of obstacles) {
-        if (obs.y + obs.h >= minY && obs.y <= maxY) {
-          minLeft = Math.min(minLeft, obs.x);
-        }
-      }
-      const archX = minLeft - sweepPad;
-      c1 = { x: archX, y: p0.y };
-      c2 = { x: archX, y: p3.y };
-    } else if (fromFace === 'top') {
-      const minX = Math.min(fromNode.x, toNode.x) - 12;
-      const maxX = Math.max(fromNode.x + fromNode.w, toNode.x + toNode.w) + 12;
-      let minTop = Math.min(p0.y, p3.y);
-      for (const obs of obstacles) {
-        if (obs.x + obs.w >= minX && obs.x <= maxX) {
-          minTop = Math.min(minTop, obs.y);
-        }
-      }
-      const archY = minTop - sweepPad;
-      c1 = { x: p0.x, y: archY };
-      c2 = { x: p3.x, y: archY };
-    } else {
-      const minX = Math.min(fromNode.x, toNode.x) - 12;
-      const maxX = Math.max(fromNode.x + fromNode.w, toNode.x + toNode.w) + 12;
-      let maxBottom = Math.max(p0.y, p3.y);
-      for (const obs of obstacles) {
-        if (obs.x + obs.w >= minX && obs.x <= maxX) {
-          maxBottom = Math.max(maxBottom, obs.y + obs.h);
-        }
-      }
-      const archY = maxBottom + sweepPad;
-      c1 = { x: p0.x, y: archY };
-      c2 = { x: p3.x, y: archY };
+    const sideways = n1.x !== 0;
+    const sign = sideways ? n1.x : n1.y;
+    const furthest = sign > 0 ? Math.max : Math.min;
+    const start = (n: PositionedNode) => (sideways ? n.y : n.x);
+    const end = (n: PositionedNode) => (sideways ? n.y + n.h : n.x + n.w);
+    const outerEdge = (n: PositionedNode) =>
+      sideways ? (sign > 0 ? n.x + n.w : n.x) : sign > 0 ? n.y + n.h : n.y;
+
+    const from = Math.min(start(fromNode), start(toNode)) - 12;
+    const to = Math.max(end(fromNode), end(toNode)) + 12;
+    let edge = sideways ? furthest(p0.x, p3.x) : furthest(p0.y, p3.y);
+    for (const obs of obstacles) {
+      if (end(obs) >= from && start(obs) <= to) edge = furthest(edge, outerEdge(obs));
     }
+    const arch = edge + sign * sweepPad;
+    c1 = sideways ? { x: arch, y: p0.y } : { x: p0.x, y: arch };
+    c2 = sideways ? { x: arch, y: p3.y } : { x: p3.x, y: arch };
   } else {
     c1 = { x: p0.x + n1.x * lead, y: p0.y + n1.y * lead };
     c2 = { x: p3.x + n2.x * lead, y: p3.y + n2.y * lead };
@@ -624,46 +589,23 @@ export function computeRoutedRelationships(
     countsByNodeId.set(toRes.node.id, (countsByNodeId.get(toRes.node.id) ?? 0) + 1);
 
     // Populate portal chips for both endpoints
-    const fromGlyph: PortalChipItem['arrowGlyph'] =
-      direction === 'forward'
-        ? '→'
-        : direction === 'backward'
-          ? '←'
-          : direction === 'both'
-            ? '↔'
-            : '·';
-    const toGlyph: PortalChipItem['arrowGlyph'] =
-      direction === 'forward'
-        ? '←'
-        : direction === 'backward'
-          ? '→'
-          : direction === 'both'
-            ? '↔'
-            : '·';
-
     const fromList = chipsByNodeId.get(fromRes.node.id) ?? [];
     fromList.push({
       rel,
-      hostNode: fromRes.node,
-      partnerNode: toRes.node,
       partnerId: rel.toId,
       partnerLabel: toRes.originalLabel,
       partnerColor: toColor,
-      arrowGlyph: fromGlyph,
-      isCollapsedTarget: toRes.collapsed,
+      arrowGlyph: direction === 'none' ? '·' : relationshipArrow(direction),
     });
     chipsByNodeId.set(fromRes.node.id, fromList);
 
     const toList = chipsByNodeId.get(toRes.node.id) ?? [];
     toList.push({
       rel,
-      hostNode: toRes.node,
-      partnerNode: fromRes.node,
       partnerId: rel.fromId,
       partnerLabel: fromRes.originalLabel,
       partnerColor: fromColor,
-      arrowGlyph: toGlyph,
-      isCollapsedTarget: fromRes.collapsed,
+      arrowGlyph: direction === 'none' ? '·' : relationshipArrow(reverseDirection(direction)),
     });
     chipsByNodeId.set(toRes.node.id, toList);
   }

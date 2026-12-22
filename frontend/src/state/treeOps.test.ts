@@ -8,7 +8,11 @@ import {
   parseClipboardTextToNodes,
   pasteLinkedNodeAsChild,
   pasteSubtreeAsChild,
+  pruneRelationships,
+  restoreRelationships,
   reverseRelationship,
+  snapshotLinkedSources,
+  snapshotSubtreeForCopy,
   toggleMarkdownTaskLine,
   unlinkNode,
   updateNode,
@@ -122,6 +126,79 @@ describe('adding nodes', () => {
     const res = pasteSubtreeAsChild(root, 'root', node('a', [node('b')]));
     expect(res.newNodeId).not.toBe('a');
     expect(findNode(res.root, res.newNodeId)?.children?.[0].id).not.toBe('b');
+  });
+});
+
+describe('cut and paste', () => {
+  const root = node('root', [node('a', [node('b')]), node('c')]);
+  const rels: NodeRelationship[] = [
+    { id: 'inside', fromId: 'a', toId: 'b' },
+    { id: 'outside', fromId: 'c', toId: 'b', label: 'x' },
+  ];
+  const branch = snapshotSubtreeForCopy(root, 'a')!;
+  const cutRoot = deleteNode(root, 'a').root;
+
+  it('restores every connection when the branch keeps its IDs', () => {
+    expect(pruneRelationships(rels, cutRoot)).toBeUndefined();
+    const res = pasteSubtreeAsChild(cutRoot, 'c', branch, { preserveIds: true });
+    expect(restoreRelationships(undefined, rels, res.root, res.idMap)).toEqual(rels);
+    expect(restoreRelationships(rels, rels, res.root, res.idMap)).toBe(rels);
+  });
+
+  it('restores only the connections inside the branch for another copy', () => {
+    const { root: next, idMap } = pasteSubtreeAsChild(root, 'c', branch, { preserveIds: true });
+    const restored = restoreRelationships(rels, rels, next, idMap)!.slice(rels.length);
+    expect(restored).toHaveLength(1);
+    expect(restored[0]).toMatchObject({ fromId: idMap.get('a'), toId: idMap.get('b') });
+    expect(restored[0].id).not.toBe('inside');
+  });
+});
+
+describe('pasting links into another map', () => {
+  const link = (id: string, linkTo: string) => node(id, [], { text: linkTo, linkTo });
+  const other = node('root');
+  const paste = (source: MindNode, id: string) => {
+    const branch = snapshotSubtreeForCopy(source, id)!;
+    const linkedSources = snapshotLinkedSources(source, branch);
+    return pasteSubtreeAsChild(other, 'root', branch, { linkedSources }).root.children![0];
+  };
+  const ids = (n: MindNode): string[] => [n.id, ...(n.children ?? []).flatMap(ids)];
+
+  it('takes the linked content along and links the second copy to the first', () => {
+    const source = node('root', [
+      node('s', [node('kid')], { note: 'n' }),
+      node('a', [link('l1', 's'), link('l2', 's')]),
+    ]);
+    const [first, second] = paste(source, 'a').children!;
+    expect(first.linkTo).toBeUndefined();
+    expect(first).toMatchObject({ note: 'n', children: [{ text: 'kid' }] });
+    expect(second.linkTo).toBe(first.id);
+  });
+
+  it('follows links inside the linked content, with unique IDs', () => {
+    const source = node('root', [
+      node('s', [node('t', [node('kid')]), link('l3', 'u')]),
+      node('u', [node('leaf')]),
+      node('a', [link('l1', 't'), link('l2', 's')]),
+    ]);
+    const pasted = paste(source, 'a');
+    expect(shape(pasted)).toEqual([
+      'a',
+      [
+        ['t', [['kid', []]]],
+        ['s', [['t', [['kid', []]]], ['u', [['leaf', []]]]]],
+      ],
+    ]);
+    expect(new Set(ids(pasted)).size).toBe(ids(pasted).length);
+  });
+
+  it('keeps a link whose source is in the map', () => {
+    const source = node('root', [node('s', [node('kid')]), node('a', [link('l', 's')])]);
+    const branch = snapshotSubtreeForCopy(source, 'a')!;
+    const res = pasteSubtreeAsChild(source, 'root', branch, {
+      linkedSources: snapshotLinkedSources(source, branch),
+    });
+    expect(findNode(res.root, res.newNodeId)?.children?.[0].linkTo).toBe('s');
   });
 });
 

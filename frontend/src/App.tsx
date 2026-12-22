@@ -270,9 +270,9 @@ export default function App() {
         updateStatus={updateStatus}
         onToggleSidebar={() => setSidebarOpen((v) => !v)}
         onToggleOutline={handleToggleOutline}
-        onRenameMapTitle={(newTitle) =>
-          activeMapPath ? handleRenameEntry(activeMapPath, newTitle) : Promise.resolve(false)
-        }
+        onRenameMapTitle={(newTitle) => {
+          if (activeMapPath) void handleRenameEntry(activeMapPath, newTitle);
+        }}
         onRetrySave={() => void handleManualSave()}
         onUndo={handleUndo}
         onRedo={handleRedo}
@@ -409,6 +409,7 @@ export default function App() {
 
           {detailsOpen && selectedNode && (
             <NodeDetailsDrawer
+              key={activeMap.id}
               ref={detailsDrawerRef}
               vaultId={activeVault?.id ?? ''}
               node={selectedNode}
@@ -566,7 +567,7 @@ export default function App() {
         <UpdateModal
           status={updateStatus}
           autoCheckUpdates={appState?.autoCheckUpdates ?? true}
-          onCheckNow={() => void handleCheckForUpdates(true)}
+          onCheckNow={() => void handleCheckForUpdates()}
           onDownload={() => void handleDownloadUpdate()}
           onRestart={() => void handleRestartToApplyUpdate()}
           onSkipVersion={(ver) => void handleSkipUpdateVersion(ver)}

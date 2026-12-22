@@ -90,5 +90,3 @@ export function useAttachments({
     handleRevealAttachment,
   };
 }
-
-export type Attachments = ReturnType<typeof useAttachments>;

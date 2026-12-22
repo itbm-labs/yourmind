@@ -24,6 +24,7 @@ import {
   Upload,
 } from 'lucide-react';
 import type { MindMap, MindNode, NodeDetailSection, TreeEntry, VaultInfo } from '../types/mindmap';
+import { getParentFolder, isPathInside } from '../state/paths';
 import { getActivePalette } from '../state/themes';
 import {
   LINK_INSTANCE_SEP,
@@ -60,8 +61,8 @@ interface VaultSidebarProps {
   onSelectNode: (id: string) => void;
   onDoubleClickNode: (id: string) => void;
   onToggleNodeCollapse: (id: string) => void;
-  onOutlineNodeContextMenu?: (e: React.MouseEvent, instanceId: string) => void;
-  onOpenNodeDetails?: (instanceId: string, section?: NodeDetailSection) => void;
+  onOutlineNodeContextMenu: (e: React.MouseEvent, instanceId: string) => void;
+  onOpenNodeDetails: (instanceId: string, section?: NodeDetailSection) => void;
 }
 
 const YOURMIND_DRAG_MIME = 'application/x-yourmind-entry';
@@ -186,6 +187,28 @@ export const VaultSidebar: React.FC<VaultSidebarProps> = ({
     });
   };
 
+  const canMoveInto = (source: string, folder: string) =>
+    getParentFolder(source) !== folder && !isPathInside(folder, source);
+
+  const handleDragOver = (e: React.DragEvent, folder: string) => {
+    if (!draggedPath) return;
+    e.stopPropagation();
+    const allowed = canMoveInto(draggedPath, folder);
+    if (allowed) e.preventDefault();
+    setDragOverFolder(allowed ? folder : null);
+  };
+
+  const handleDrop = (e: React.DragEvent, folder: string) => {
+    if (!draggedPath) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setDraggedPath(null);
+    setDragOverFolder(null);
+    if (!canMoveInto(draggedPath, folder)) return;
+    void onMoveEntry(draggedPath, folder);
+    if (folder) setExpandedFolders((prev) => new Set(prev).add(folder));
+  };
+
   const beginCreate = (kind: 'map' | 'folder', parentRel: string) => {
     if (parentRel) {
       setExpandedFolders((prev) => new Set(prev).add(parentRel));
@@ -274,14 +297,11 @@ export const VaultSidebar: React.FC<VaultSidebarProps> = ({
       const isRenaming = renaming?.path === entry.path;
       const isDragOver = entry.isDir && dragOverFolder === entry.path;
       const isMenuOpen = openMenuPath === entry.path;
+      // A map row stands for the folder that holds it.
+      const dropFolder = entry.isDir ? entry.path : getParentFolder(entry.path);
       const moveTargets = isMenuOpen
         ? allFolders
-            .filter(
-              (f) =>
-                f !== entry.path &&
-                !f.startsWith(`${entry.path}/`) &&
-                entry.path !== `${f}/${entry.fileName}`,
-            )
+            .filter((f) => canMoveInto(entry.path, f))
             .slice(0, 5)
         : [];
 
@@ -313,37 +333,15 @@ export const VaultSidebar: React.FC<VaultSidebarProps> = ({
               setDraggedPath(null);
               setDragOverFolder(null);
             }}
-            onDragOver={(e) => {
-              if (!entry.isDir || !draggedPath || draggedPath === entry.path) return;
-              if (entry.path.startsWith(draggedPath + '/')) return;
-              e.preventDefault();
-              e.stopPropagation();
-              setDragOverFolder(entry.path);
-            }}
-            onDragLeave={() => {
-              if (dragOverFolder === entry.path) setDragOverFolder(null);
-            }}
-            onDrop={(e) => {
-              if (!entry.isDir) return;
-              const src = e.dataTransfer.getData(YOURMIND_DRAG_MIME) || draggedPath;
-              if (!src) return;
-              e.preventDefault();
-              e.stopPropagation();
-              setDraggedPath(null);
-              setDragOverFolder(null);
-              if (src !== entry.path && !entry.path.startsWith(src + '/')) {
-                void onMoveEntry(src, entry.path);
-                setExpandedFolders((prev) => new Set(prev).add(entry.path));
-              }
-            }}
+            onDragOver={(e) => handleDragOver(e, dropFolder)}
+            onDrop={(e) => handleDrop(e, dropFolder)}
             onClick={() => {
               if (isRenaming) return;
               if (entry.isDir) {
                 toggleFolder(entry.path);
                 onSelectFolder(entry.path);
               } else {
-                const parentIdx = entry.path.lastIndexOf('/');
-                onSelectFolder(parentIdx > 0 ? entry.path.slice(0, parentIdx) : '');
+                onSelectFolder(getParentFolder(entry.path));
                 onOpenMap(entry.path);
               }
             }}
@@ -507,20 +505,20 @@ export const VaultSidebar: React.FC<VaultSidebarProps> = ({
                         <>
                           <div className="dropdown-sep" />
                           {moveTargets.map((folderTarget) => (
-                              <button
-                                key={folderTarget}
-                                className="dropdown-item"
-                                onClick={() => {
-                                  setOpenMenuPath(null);
-                                  void onMoveEntry(entry.path, folderTarget);
-                                }}
-                              >
-                                <span className="dropdown-item-left">
-                                  <Folder size={13} />
-                                  <span className="tree-label">Move to {folderTarget}</span>
-                                </span>
-                              </button>
-                            ))}
+                            <button
+                              key={folderTarget}
+                              className="dropdown-item"
+                              onClick={() => {
+                                setOpenMenuPath(null);
+                                void onMoveEntry(entry.path, folderTarget);
+                              }}
+                            >
+                              <span className="dropdown-item-left">
+                                <Folder size={13} />
+                                <span className="tree-label">Move to {folderTarget}</span>
+                              </span>
+                            </button>
+                          ))}
                         </>
                       )}
 
@@ -605,7 +603,6 @@ export const VaultSidebar: React.FC<VaultSidebarProps> = ({
           onClick={() => onSelectNode(instanceId)}
           onDoubleClick={() => onDoubleClickNode(instanceId)}
           onContextMenu={(e) => {
-            if (!onOutlineNodeContextMenu) return;
             e.preventDefault();
             e.stopPropagation();
             onOutlineNodeContextMenu(e, instanceId);
@@ -640,7 +637,7 @@ export const VaultSidebar: React.FC<VaultSidebarProps> = ({
                   title={details.noteSnippet ? `Note: ${details.noteSnippet}` : 'View Markdown note'}
                   onClick={(e) => {
                     e.stopPropagation();
-                    onOpenNodeDetails?.(instanceId, 'note');
+                    onOpenNodeDetails(instanceId, 'note');
                   }}
                 >
                   <FileText size={11} />
@@ -653,7 +650,7 @@ export const VaultSidebar: React.FC<VaultSidebarProps> = ({
                   title={`${details.linkCount} ${details.linkCount === 1 ? 'link' : 'links'} attached`}
                   onClick={(e) => {
                     e.stopPropagation();
-                    onOpenNodeDetails?.(instanceId, 'links');
+                    onOpenNodeDetails(instanceId, 'links');
                   }}
                 >
                   <Globe size={11} />
@@ -666,7 +663,7 @@ export const VaultSidebar: React.FC<VaultSidebarProps> = ({
                   title={`${details.attachmentCount} ${details.attachmentCount === 1 ? 'file' : 'files'} attached`}
                   onClick={(e) => {
                     e.stopPropagation();
-                    onOpenNodeDetails?.(instanceId, 'attachments');
+                    onOpenNodeDetails(instanceId, 'attachments');
                   }}
                 >
                   <Paperclip size={11} />
@@ -879,30 +876,17 @@ export const VaultSidebar: React.FC<VaultSidebarProps> = ({
 
           {/* Folder Tree */}
           <div
-            className={`sidebar-scroll ${dragOverFolder === '__root__' ? 'drop-target-root' : ''}`}
+            className={`sidebar-scroll ${dragOverFolder === '' ? 'drop-target-root' : ''}`}
             onClick={(e) => {
               if (e.target === e.currentTarget) {
                 onSelectFolder('');
               }
             }}
-            onDragOver={(e) => {
-              if (!draggedPath) return;
-              e.preventDefault();
-              setDragOverFolder('__root__');
-            }}
+            onDragOver={(e) => handleDragOver(e, '')}
             onDragLeave={(e) => {
-              if (e.target === e.currentTarget) setDragOverFolder(null);
+              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragOverFolder(null);
             }}
-            onDrop={(e) => {
-              const src = e.dataTransfer.getData(YOURMIND_DRAG_MIME) || draggedPath;
-              if (!src) return;
-              e.preventDefault();
-              setDraggedPath(null);
-              setDragOverFolder(null);
-              if (src.includes('/')) {
-                void onMoveEntry(src, '');
-              }
-            }}
+            onDrop={(e) => handleDrop(e, '')}
           >
             {renderInlineCreateRow('', 0)}
             {visibleTree.length === 0 && !creating ? (
