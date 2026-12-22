@@ -170,7 +170,7 @@ func TestAppUpdaterBindingsAndPreferences(t *testing.T) {
 }
 
 func TestBuildDarwinMenuOmitsConflictingMenusAndExternalLinks(t *testing.T) {
-	menu := buildDarwinMenu()
+	menu := buildDarwinMenu(func() error { return nil })
 	if menu == nil {
 		t.Fatal("buildDarwinMenu returned nil")
 	}
@@ -185,6 +185,9 @@ func TestBuildDarwinMenuOmitsConflictingMenusAndExternalLinks(t *testing.T) {
 	}
 	if menu.FindByLabel("Check for Updates…") == nil {
 		t.Fatal("Check for Updates… item should be present in the macOS application menu")
+	}
+	if menu.FindByLabel(acknowledgementsLabel) == nil {
+		t.Fatal("Acknowledgements item should be present in the macOS application menu")
 	}
 	for _, forbidden := range []application.Role{
 		application.Undo,

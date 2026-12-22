@@ -19,6 +19,7 @@ import type {
 
 const EVENT_UPDATE_STATUS = 'yourmind:update-status';
 const EVENT_OPEN_UPDATES = 'yourmind:open-updates';
+const EVENT_COLOR_MODE = 'yourmind:color-mode';
 
 interface DesktopBridgeWindow extends Window {
   webkit?: {
@@ -102,6 +103,18 @@ export const backend = {
 
   setColorMode(mode: ColorMode): Promise<void> {
     return invoke(() => AppBinding.SetColorMode(mode));
+  },
+
+  onColorMode(listener: (mode: ColorMode) => void): () => void {
+    if (!hasDesktopBridge()) return () => {};
+    return Events.On(EVENT_COLOR_MODE, (ev: { data?: unknown }) => {
+      const raw = Array.isArray(ev?.data) ? ev.data[0] : ev?.data;
+      if (raw === 'light' || raw === 'dark' || raw === 'system') listener(raw);
+    });
+  },
+
+  openAcknowledgements(): Promise<void> {
+    return invoke(() => AppBinding.OpenAcknowledgements());
   },
 
   async getUpdateStatus(): Promise<UpdateStatus> {

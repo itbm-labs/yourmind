@@ -15,6 +15,7 @@ import {
   Moon,
   PanelLeft,
   PanelRight,
+  Scale,
   Search,
   UnfoldVertical,
 } from 'lucide-react';
@@ -59,6 +60,7 @@ interface CommandPaletteProps {
   onOpenVaultModal: () => void;
   onOpenShortcuts: () => void;
   onOpenUpdates: () => void;
+  onOpenAcknowledgements: () => void;
 }
 
 function flattenMaps(entries: TreeEntry[]): TreeEntry[] {
@@ -97,6 +99,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onOpenVaultModal,
   onOpenShortcuts,
   onOpenUpdates,
+  onOpenAcknowledgements,
 }) => {
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
@@ -287,6 +290,13 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         icon: <HelpCircle size={14} />,
         run: onOpenShortcuts,
       },
+      {
+        id: 'cmd:acknowledgements',
+        group: 'Help',
+        label: 'Acknowledgements (open source licences)',
+        icon: <Scale size={14} />,
+        run: onOpenAcknowledgements,
+      },
     );
 
     return actions;
@@ -313,6 +323,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     onCycleColorMode,
     onOpenUpdates,
     onOpenShortcuts,
+    onOpenAcknowledgements,
   ]);
 
   const filtered = useMemo(() => {
