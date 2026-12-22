@@ -130,8 +130,15 @@ function getCollapseBadgePosition(
 }
 
 /** Elements on the canvas that handle their own clicks instead of panning it. */
+/** Save, export, palette, and find work while a label is open, so its editor leaves them to App. */
+function isAppShortcut(e: React.KeyboardEvent): boolean {
+  return (
+    (e.metaKey || e.ctrlKey) && !e.altKey && ['s', 'e', 'k', 'f'].includes(e.key.toLowerCase())
+  );
+}
+
 const CANVAS_ITEMS =
-  '.mind-node, .focus-pill, .find-pill, .connect-pill, .rel-hit-target, .rel-label-pill, .rel-label-input-wrap, .rel-curve-handle, .portal-chip, .node-connect-handle';
+  '.mind-node, .focus-pill, .find-pill, .connect-pill, .rel-hit-target, .rel-label-pill, .rel-label-input-wrap, .portal-chip, .node-connect-handle';
 
 /** Buttons drawn on a node that must not select, drag, or edit it. */
 const NODE_CONTROLS =
@@ -1311,13 +1318,7 @@ export const Canvas: React.FC<CanvasProps> = ({
                     }
                   }}
                   onKeyDown={(e) => {
-                    const mod = e.metaKey || e.ctrlKey;
-                    const lower = e.key.toLowerCase();
-                    // Allow top-level save/export/palette/find shortcuts to bubble to App
-                    if (mod && !e.altKey && (lower === 's' || lower === 'e' || lower === 'k' || lower === 'f')) {
-                      return;
-                    }
-
+                    if (isAppShortcut(e)) return;
                     e.stopPropagation();
                     if (isComposingRef.current || e.nativeEvent.isComposing || e.keyCode === 229) {
                       return;
@@ -1651,11 +1652,7 @@ export const Canvas: React.FC<CanvasProps> = ({
                         onCommitEditRelationship('stay');
                       }}
                       onKeyDown={(e) => {
-                        const mod = e.metaKey || e.ctrlKey;
-                        const lower = e.key.toLowerCase();
-                        if (mod && !e.altKey && (lower === 's' || lower === 'e' || lower === 'k' || lower === 'f')) {
-                          return;
-                        }
+                        if (isAppShortcut(e)) return;
                         e.stopPropagation();
                         if (isComposingRef.current || e.nativeEvent.isComposing || e.keyCode === 229) {
                           return;

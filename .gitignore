@@ -3,6 +3,7 @@
 bin/
 build/bin/
 build/linux/*.desktop
+build/linux/appimage/
 *.syso
 frontend/node_modules/
 frontend/dist/

@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import type { UpdateStatus } from '../types/mindmap';
+import { formatFileSize } from '../state/format';
 import { MarkdownView } from './MarkdownView';
 
 interface UpdateModalProps {
@@ -25,13 +26,6 @@ interface UpdateModalProps {
   onOpenUrl: (url: string) => void;
   onToggleAutoCheck: (enabled: boolean) => void;
   onClose: () => void;
-}
-
-function formatBytes(bytes?: number): string {
-  if (!bytes || bytes <= 0) return '';
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 function formatVersion(ver?: string): string {
@@ -157,7 +151,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
                     </span>
                     {publishedDate && <span className="section-hint">· {publishedDate}</span>}
                     {status.assetSize ? (
-                      <span className="section-hint">· {formatBytes(status.assetSize)}</span>
+                      <span className="section-hint">· {formatFileSize(status.assetSize)}</span>
                     ) : null}
                   </div>
                 </div>
@@ -230,7 +224,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
                   </div>
                   <p className="section-hint">
                     {status.state === 'downloading' && status.total
-                      ? `${formatBytes(status.downloaded)} of ${formatBytes(status.total)}${progressPct !== null ? ` (${progressPct}%)` : ''}`
+                      ? `${formatFileSize(status.downloaded)} of ${formatFileSize(status.total)}${progressPct !== null ? ` (${progressPct}%)` : ''}`
                       : status.assetName || 'Validating integrity before swap.'}
                   </p>
                 </div>
@@ -270,7 +264,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
                 <AlertCircle size={22} />
               </div>
               <div className="update-status-copy">
-                <div className="update-status-title">Update check failed</div>
+                <div className="update-status-title">Could not update YourMind</div>
                 <p className="section-hint" style={{ color: 'var(--danger)' }}>
                   {status.errorMessage || 'Could not reach GitHub Releases.'}
                 </p>

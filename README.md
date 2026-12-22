@@ -23,7 +23,7 @@ Built as a native desktop application with a **Go** vault backend, **Wails v3** 
 ## Highlights
 
 - **Obsidian-style local vaults**: Register any local folder(s) on disk as vaults using the native OS folder chooser and switch between them at any time. Removing a vault never deletes your files.
-- **Folder-based saving**: Organise mind maps in nested folders inside your vault. Every map saves atomically as a human-readable, Git-friendly `.ymind.json` file. Supports drag-and-drop moves, inline renaming, duplicating, and importing `.ymind.json` or Markdown (`.md`) files.
+- **Folder-based saving**: Organise mind maps in nested folders inside your vault. Every map saves atomically as a human-readable, Git-friendly `.ymind.json` file. Supports drag-and-drop moves, inline renaming, duplicating, and importing `.ymind.json` or Markdown (`.md`) files. Notes, links, and connections between uniquely named nodes survive a Markdown export and re-import.
 - **Keyboard-first `Tab` & `Return` flow**:
   - `Tab` — add a child node (and chain children whilst typing)
   - `Return` — add a sibling node below (and chain siblings whilst typing; press `Return` on an empty new node to cancel)
@@ -77,6 +77,7 @@ make test
 - `internal/model` — `.ymind.json` document schema, vault metadata, and folder tree types
 - `internal/config` — atomic local config persistence (`os.UserConfigDir()/yourmind/config.json`)
 - `internal/vault` — pure-Go local vault and folder-based filesystem service (atomic temp-file writes, path-traversal and symlink guards)
+- `internal/update` & `internal/version` — update checks against GitHub Releases, release notes, and the running version
 - `app.go` & `main.go` — Wails v3 desktop application, bound service, and native OS directory chooser
 - `Taskfile.yml` & `build/` — Wails v3 cross-platform build configuration, icons, and platform packaging tasks
 - `frontend/` — React + TypeScript + Vanilla CSS canvas, 6-layout geometry engine, Vault Explorer, Outline, Inspector, Minimap, and Command Palette, calling Go via generated Wails v3 bindings (`frontend/bindings/`) and embedded into the desktop binary via `frontend/embed.go`

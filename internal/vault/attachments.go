@@ -99,14 +99,6 @@ func NormaliseAttachmentPath(rel string) (string, error) {
 	return joined, nil
 }
 
-// AddAttachmentFromPath copies an existing local file into the vault's .yourmind/attachments folder.
-func (s *Service) AddAttachmentFromPath(vaultID, sourceAbsPath string) (model.NodeAttachment, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	return s.addAttachmentFromPathLocked(vaultID, sourceAbsPath)
-}
-
 // AddAttachmentsFromPaths copies several local files into the vault. If one file fails, it removes
 // the copies it already made, so that the vault does not keep files that no node refers to.
 func (s *Service) AddAttachmentsFromPaths(vaultID string, sourceAbsPaths []string) ([]model.NodeAttachment, error) {

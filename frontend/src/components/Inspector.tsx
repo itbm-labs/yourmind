@@ -20,7 +20,6 @@ import {
 import type {
   CanvasBackground,
   FontFamily,
-  LayoutType,
   LineStyle,
   MapSettings,
   MindMap,
@@ -43,6 +42,7 @@ import {
   findRelationshipsForNode,
   getNodeDetailsSummary,
   relationshipArrow,
+  reverseDirection,
 } from '../state/treeOps';
 import { LAYOUT_OPTIONS } from '../state/layoutOptions';
 import { LayoutIconSvg } from './LayoutIconSvg';
@@ -155,7 +155,6 @@ const BACKGROUNDS: Array<{ id: CanvasBackground; label: string }> = [
   { id: 'plain', label: 'Plain' },
 ];
 
-const FLIPPED_ARROWS: Record<string, string> = { '→': '←', '←': '→' };
 
 function toColorInputHex(raw: string | undefined, fallback = '#0d8a78'): string {
   const val = (raw ?? '').trim();
@@ -254,7 +253,7 @@ export const Inspector: React.FC<InspectorProps> = ({
   const isMapRoot = activeInstanceId === map.root.id;
   const effectiveBoundary = rootBoundaryId ?? map.root.id;
   const isRootBoundary = activeInstanceId === effectiveBoundary || isMapRoot;
-  const currentShape: NodeShape = (selectedNode?.shape as NodeShape) || 'auto';
+  const currentShape: NodeShape = selectedNode?.shape || 'auto';
   const linkRole = selectedPositioned?.linkRole ?? 'none';
   const hasChildren = selectedPositioned?.hasChildren ?? (selectedNode?.children?.length ?? 0) > 0;
   const isCollapsed = selectedPositioned?.collapsed ?? Boolean(selectedNode?.collapsed);
@@ -656,10 +655,9 @@ export const Inspector: React.FC<InspectorProps> = ({
                   {nodeRelationships.map((rel) => {
                     const isOutgoing = rel.fromId === activeRealNodeId;
                     const partnerId = isOutgoing ? rel.toId : rel.fromId;
-                    const outgoingArrow = relationshipArrow(rel.direction);
-                    const arrow = isOutgoing
-                      ? outgoingArrow
-                      : (FLIPPED_ARROWS[outgoingArrow] ?? outgoingArrow);
+                    const arrow = relationshipArrow(
+                      isOutgoing ? rel.direction : reverseDirection(rel.direction),
+                    );
                     return (
                       <div key={rel.id} className="rel-list-item">
                         <button
@@ -771,7 +769,7 @@ export const Inspector: React.FC<InspectorProps> = ({
                     key={opt.id}
                     className={`layout-card ${map.settings.layout === opt.id ? 'active' : ''}`}
                     title={opt.label}
-                    onClick={() => onUpdateSettings({ layout: opt.id as LayoutType })}
+                    onClick={() => onUpdateSettings({ layout: opt.id })}
                   >
                     <LayoutIconSvg layout={opt.id} size={18} />
                     <span>{opt.shortLabel}</span>

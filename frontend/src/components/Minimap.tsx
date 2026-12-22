@@ -35,35 +35,10 @@ export const Minimap: React.FC<MinimapProps> = ({
   const vpH = viewportHeight / camera.zoom;
 
   const panFromClient = (clientX: number, clientY: number) => {
-    const svg = svgRef.current;
-    if (!svg) return;
-
-    const ctm = svg.getScreenCTM?.();
-    if (ctm) {
-      try {
-        const pt = svg.createSVGPoint();
-        pt.x = clientX;
-        pt.y = clientY;
-        const worldPt = pt.matrixTransform(ctm.inverse());
-        if (Number.isFinite(worldPt.x) && Number.isFinite(worldPt.y)) {
-          onPanToWorld(worldPt.x, worldPt.y);
-          return;
-        }
-      } catch {
-        // Fall through to uniform preserveAspectRatio="xMidYMid meet" calculation
-      }
-    }
-
-    const rect = svg.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
-    const scale = Math.min(rect.width / width, rect.height / height);
-    const renderedW = width * scale;
-    const renderedH = height * scale;
-    const offsetX = (rect.width - renderedW) / 2;
-    const offsetY = (rect.height - renderedH) / 2;
-    const worldX = minX + (clientX - rect.left - offsetX) / scale;
-    const worldY = minY + (clientY - rect.top - offsetY) / scale;
-    onPanToWorld(worldX, worldY);
+    const matrix = svgRef.current?.getScreenCTM();
+    if (!matrix) return;
+    const world = new DOMPoint(clientX, clientY).matrixTransform(matrix.inverse());
+    onPanToWorld(world.x, world.y);
   };
 
   return (
