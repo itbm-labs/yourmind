@@ -114,12 +114,13 @@ func cloneAppConfig(src model.AppConfig) model.AppConfig {
 		autoCheck = &v
 	}
 	cp := model.AppConfig{
-		Vaults:           make([]model.VaultInfo, len(src.Vaults)),
-		ActiveVaultID:    src.ActiveVaultID,
-		LastMapByVault:   make(map[string]string, len(src.LastMapByVault)),
-		ColorMode:        src.ColorMode,
-		AutoCheckUpdates: autoCheck,
-		SkippedVersion:   src.SkippedVersion,
+		Vaults:                  make([]model.VaultInfo, len(src.Vaults)),
+		ActiveVaultID:           src.ActiveVaultID,
+		LastMapByVault:          make(map[string]string, len(src.LastMapByVault)),
+		ColorMode:               src.ColorMode,
+		AutoCheckUpdates:        autoCheck,
+		SkippedVersion:          src.SkippedVersion,
+		DismissedObsidianVaults: append([]string(nil), src.DismissedObsidianVaults...),
 	}
 	copy(cp.Vaults, src.Vaults)
 	for k, v := range src.LastMapByVault {

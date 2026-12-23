@@ -1,25 +1,29 @@
 import { useEffect } from 'react';
 import { backend } from '../api/backend';
 import type { Toasts } from './useToast';
-import type { MapSession } from './useMapSession';
+import type { AppStateStore } from './useAppState';
+import type { MindMapEditor } from './useMindMapEditor';
 import type { VaultFiles } from './useVaultFiles';
 import type { Updates } from './useUpdates';
 
 /** Loads the last vault on launch, then checks for updates in the background. */
 export function useStartup({
   toasts,
-  session,
+  store,
+  editor,
   files,
   updates,
 }: {
   toasts: Toasts;
-  session: MapSession;
+  store: AppStateStore;
+  editor: MindMapEditor;
   files: VaultFiles;
   updates: Updates;
 }) {
   const { showError } = toasts;
-  const { latestVaultIdRef } = session;
-  const { setAppState, loadVaultContents } = files;
+  const { setAppState } = store;
+  const { latestVaultIdRef } = editor.session;
+  const { loadVaultContents } = files;
   const { updateStatusRef, applyUpdateStatus } = updates;
 
   useEffect(() => {

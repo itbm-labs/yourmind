@@ -36,7 +36,7 @@ func (s *Service) seedWelcomeMapsLocked(vaultID string) error {
 					Text: "Local Vaults",
 					Side: "left",
 					Children: []*model.Node{
-						{ID: "n_plain", Text: "Plain .ymind.json files"},
+						{ID: "n_plain", Text: "Plain .ymind files"},
 						{ID: "n_folders", Text: "Organise in nested folders"},
 						{ID: "n_private", Text: "No AI, no cloud, no sync"},
 					},

@@ -7,6 +7,7 @@ import {
   isSafeExternalUrl,
   normaliseMindMap,
 } from './normaliseMap';
+import { CURRENT_SCHEMA_VERSION } from './schemaVersion';
 import { buildNodeIndex, relationshipArrow } from './treeOps';
 
 const CONNECTIONS_HEADING = 'Connections';
@@ -243,5 +244,10 @@ export function parseMarkdownToMap(markdown: string, fallbackTitle: string): Min
   root.children?.forEach((child, idx) => {
     child.side = idx % 2 === 0 ? 'right' : 'left';
   });
-  return normaliseMindMap({ title: root.text, root, relationships });
+  return normaliseMindMap({
+    version: CURRENT_SCHEMA_VERSION,
+    title: root.text,
+    root,
+    relationships,
+  });
 }

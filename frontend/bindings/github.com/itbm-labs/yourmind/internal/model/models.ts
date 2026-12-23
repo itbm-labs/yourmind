@@ -18,6 +18,7 @@ export interface AppState {
     "appVersion": string;
     "autoCheckUpdates": boolean;
     "skippedVersion"?: string;
+    "dismissedObsidianVaults"?: string[] | null;
 }
 
 /**
@@ -76,6 +77,8 @@ export interface MapSettings {
  */
 export interface MindMap {
     "version": number;
+    "appVersion"?: string;
+    "minAppVersion"?: string;
     "id": string;
     "title": string;
     "createdAt": string;
@@ -202,11 +205,51 @@ export interface NodeRelationship {
 }
 
 /**
- * OpenMapResponse wraps a loaded mind map with its vault-relative path.
+ * ObsidianStatus summarises Obsidian detection and plugin status across all discovered vaults.
+ */
+export interface ObsidianStatus {
+    "obsidianDetected": boolean;
+    "bundledVersion": string;
+    "bundleAvailable": boolean;
+    "configPath"?: string;
+    "vaults": ObsidianVaultInfo[] | null;
+    "activeVaultObsidian"?: ObsidianVaultInfo | null;
+    "upgradeAvailableCount": number;
+}
+
+/**
+ * ObsidianVaultInfo describes a detected Obsidian vault and its YourMind plugin status.
+ */
+export interface ObsidianVaultInfo {
+    "id": string;
+    "name": string;
+    "path": string;
+    "exists": boolean;
+    "isRegisteredInYourMind": boolean;
+    "yourMindVaultId"?: string;
+
+    /**
+     * not-installed | up-to-date | upgrade-available | newer-installed | dev
+     */
+    "pluginStatus": string;
+    "installedVersion"?: string;
+    "bundledVersion": string;
+    "pluginEnabled": boolean;
+    "mapCount": number;
+    "legacyMapCount": number;
+    "outdatedSchemaCount": number;
+    "lastOpened"?: number;
+}
+
+/**
+ * OpenMapResponse wraps a loaded mind map with its vault-relative path and version check metadata.
  */
 export interface OpenMapResponse {
     "path": string;
     "map": MindMap;
+    "migratedFromVersion"?: number;
+    "isLegacyExtension"?: boolean;
+    "compatibility"?: VersionCheck | null;
 }
 
 /**
@@ -282,4 +325,31 @@ export interface VaultInfo {
     "path": string;
     "exists": boolean;
     "lastOpened"?: string;
+}
+
+/**
+ * VaultMigrationResult reports the outcome of migrating legacy .ymind.json files and old schema versions in a vault.
+ */
+export interface VaultMigrationResult {
+    "vaultPath": string;
+    "renamedCount": number;
+    "migratedCount": number;
+    "skippedCount": number;
+    "errors"?: string[] | null;
+}
+
+/**
+ * VersionCheck describes compatibility between a loaded map file and the running YourMind version.
+ */
+export interface VersionCheck {
+    /**
+     * ok | migrated | newer-app-version | update-required
+     */
+    "status": string;
+    "fileSchemaVersion": number;
+    "supportedSchemaVersion": number;
+    "fileAppVersion"?: string;
+    "requiredAppVersion"?: string;
+    "currentAppVersion"?: string;
+    "reason"?: string;
 }

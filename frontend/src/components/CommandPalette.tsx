@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUpCircle,
   ArrowUpRight,
+  Blocks,
   Download,
   FilePlus,
   FileText,
@@ -60,6 +61,7 @@ interface CommandPaletteProps {
   onOpenVaultModal: () => void;
   onOpenShortcuts: () => void;
   onOpenUpdates: () => void;
+  onOpenObsidian?: () => void;
   onOpenAcknowledgements: () => void;
 }
 
@@ -99,6 +101,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onOpenVaultModal,
   onOpenShortcuts,
   onOpenUpdates,
+  onOpenObsidian,
   onOpenAcknowledgements,
 }) => {
   const [query, setQuery] = useState('');
@@ -275,6 +278,18 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         icon: <Moon size={14} />,
         run: onCycleColorMode,
       },
+      ...(onOpenObsidian
+        ? [
+            {
+              id: 'cmd:obsidian',
+              group: 'Integrations',
+              label: 'Obsidian plugin integration…',
+              meta: 'Install or upgrade .ymind plugin in Obsidian vaults',
+              icon: <Blocks size={14} />,
+              run: onOpenObsidian,
+            },
+          ]
+        : []),
       {
         id: 'cmd:updates',
         group: 'Help',
@@ -321,6 +336,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     onChangeRelationshipStyle,
     onChangeTheme,
     onCycleColorMode,
+    onOpenObsidian,
     onOpenUpdates,
     onOpenShortcuts,
     onOpenAcknowledgements,

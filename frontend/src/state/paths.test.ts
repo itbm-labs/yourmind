@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import type { TreeEntry } from '../types/mindmap';
 import {
-  extractTitleFromPath,
   findFirstMapPath,
   getParentFolder,
   isPathInside,
   remapPathPrefix,
 } from './paths';
+import { extractTitleFromPath } from './schemaVersion';
 
 const entry = (path: string, children?: TreeEntry[]): TreeEntry => ({
   name: path,
@@ -34,6 +34,7 @@ describe('vault paths', () => {
     expect(getParentFolder('a/b/Plan.ymind.json')).toBe('a/b');
     expect(getParentFolder('Plan.ymind.json')).toBe('');
     expect(extractTitleFromPath('a/Plan.YMIND.json')).toBe('Plan');
+    expect(extractTitleFromPath('a/Plan.ymind')).toBe('Plan');
   });
 
   it('finds the first map in tree order', () => {

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { backend } from '../api/backend';
+import type { EditorHost } from '../api/editorHost';
 import { type HistoryState, pushHistory } from '../state/history';
 import { remapPathPrefix } from '../state/paths';
 import type { MindMap, SaveStatus } from '../types/mindmap';
@@ -17,15 +17,18 @@ export interface PendingSaveTarget {
 
 /** Saves the open map a moment after each change, one write at a time. */
 export function useSavePipeline({
+  host,
   toasts,
   session,
 }: {
+  host: EditorHost;
   toasts: Toasts;
   session: MapSession;
 }) {
   const { showError } = toasts;
   const {
     historyRef,
+    isReadOnlyRef,
     latestVaultIdRef,
     latestMapPathRef,
     applyHistory,
@@ -81,7 +84,7 @@ export function useSavePipeline({
         }
 
         try {
-          await backend.saveMap(snapshot.vaultId, snapshot.mapPath, snapshot.doc);
+          await host.saveMap(snapshot.vaultId, snapshot.mapPath, snapshot.doc);
           if (activeDocKeyRef.current === targetKey) {
             if (snapshot.revision > savedRevisionRef.current) {
               savedRevisionRef.current = snapshot.revision;
@@ -106,10 +109,11 @@ export function useSavePipeline({
 
     saveChainRef.current = next.catch(() => false);
     return next;
-  }, [clearSaveTimer, showError, updateSaveStatus]);
+  }, [clearSaveTimer, host, showError, updateSaveStatus]);
 
   const scheduleSave = useCallback(
     (docOverride?: MindMap) => {
+      if (isReadOnlyRef.current) return;
       const vaultId = latestVaultIdRef.current;
       const mapPath = latestMapPathRef.current;
       const doc = docOverride ?? historyRef.current?.present ?? null;
@@ -126,7 +130,15 @@ export function useSavePipeline({
         void flushSave();
       }, SAVE_DELAY_MS);
     },
-    [clearSaveTimer, flushSave, historyRef, latestMapPathRef, latestVaultIdRef, updateSaveStatus],
+    [
+      clearSaveTimer,
+      flushSave,
+      historyRef,
+      isReadOnlyRef,
+      latestMapPathRef,
+      latestVaultIdRef,
+      updateSaveStatus,
+    ],
   );
 
   /** Records `next` as one undo step on top of `base` and queues a save. */

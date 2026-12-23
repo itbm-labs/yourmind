@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { type CameraState, zoomCameraAt } from '../state/camera';
 import { computeLayout, unionBounds } from '../state/layoutEngine';
 import { resolveEffectiveRootNode } from '../state/mapHelpers';
@@ -6,7 +6,6 @@ import { computeRoutedRelationships, resolveRelationshipStyle } from '../state/r
 import type { MindNode } from '../types/mindmap';
 import type { MapSession } from './useMapSession';
 import type { Panels } from './usePanels';
-import type { Appearance } from './useAppearance';
 
 const ZOOM_STEP = 1.18;
 
@@ -14,30 +13,39 @@ const ZOOM_STEP = 1.18;
 export function useMapView({
   session,
   panels,
-  appearance,
+  isDark,
+  sidebarOpen,
+  rootRef,
 }: {
   session: MapSession;
   panels: Panels;
-  appearance: Appearance;
+  isDark: boolean;
+  sidebarOpen: boolean;
+  rootRef: React.RefObject<HTMLElement | null>;
 }) {
   const { activeMapPath, selectedId, focusNodeId, activeMap } = session;
-  const { sidebarOpen, inspectorOpen, detailsOpen } = panels;
-  const { isDark } = appearance;
+  const { inspectorOpen, detailsOpen } = panels;
 
   const [viewportSize, setViewportSize] = useState({ width: 1280, height: 800 });
   const [camera, setCamera] = useState<CameraState>({ x: 640, y: 400, zoom: 1 });
 
-  useEffect(() => {
-    const updateSize = () => {
-      setViewportSize({
-        width: window.innerWidth,
-        height: window.innerHeight,
-      });
+  // The editor can be one pane of a larger window, so measure the editor and not the window.
+  useLayoutEffect(() => {
+    const el = rootRef.current;
+    if (!el) return;
+    const measure = () => {
+      const { clientWidth: width, clientHeight: height } = el;
+      // A pane has no size while its tab is hidden. Keep the last size for when it returns.
+      if (width === 0 || height === 0) return;
+      setViewportSize((prev) =>
+        prev.width === width && prev.height === height ? prev : { width, height },
+      );
     };
-    updateSize();
-    window.addEventListener('resize', updateSize);
-    return () => window.removeEventListener('resize', updateSize);
-  }, []);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [rootRef]);
 
   // Effective root respects Focus Mode
   const effectiveRoot = useMemo<MindNode | null>(() => {
@@ -92,7 +100,7 @@ export function useMapView({
     [layoutResult, activeMap, sidebarOpen, inspectorOpen, detailsOpen, viewportSize],
   );
 
-  /** Changes zoom around the centre of the window. */
+  /** Changes zoom around the centre of the editor. */
   const zoomTo = useCallback(
     (nextZoom: (current: number) => number) => {
       setCamera((prev) =>
@@ -106,7 +114,7 @@ export function useMapView({
   const zoomOut = () => zoomTo((zoom) => zoom / ZOOM_STEP);
   const resetZoom = () => zoomTo(() => 1);
 
-  /** Moves the camera so that a point on the map is in the centre of the window. */
+  /** Moves the camera so that a point on the map is in the centre of the editor. */
   const panToWorld = (worldX: number, worldY: number) => {
     setCamera((prev) => ({
       ...prev,

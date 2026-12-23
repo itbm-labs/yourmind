@@ -2,7 +2,10 @@ import { Call, Dialogs, Events } from '@wailsio/runtime';
 import * as AppBinding from '../../bindings/github.com/itbm-labs/yourmind/app';
 import type {
   AppState as BindingAppState,
+  ObsidianStatus as BindingObsidianStatus,
+  ObsidianVaultInfo as BindingObsidianVaultInfo,
   UpdateStatus as BindingUpdateStatus,
+  VaultMigrationResult as BindingVaultMigrationResult,
 } from '../../bindings/github.com/itbm-labs/yourmind/internal/model/models';
 import type {
   AppState,
@@ -10,11 +13,15 @@ import type {
   ColorMode,
   MindMap,
   NodeAttachment,
+  ObsidianPluginStatus,
+  ObsidianStatus,
+  ObsidianVaultInfo,
   OpenMapResponse,
   TreeEntry,
   UpdateState,
   UpdateStatus,
   VaultInfo,
+  VaultMigrationResult,
 } from '../types/mindmap';
 
 const EVENT_UPDATE_STATUS = 'yourmind:update-status';
@@ -56,6 +63,7 @@ function normaliseAppState(state: BindingAppState): AppState {
     runtimeMode: 'desktop',
     appVersion: state.appVersion || '0.0.0-dev',
     autoCheckUpdates: state.autoCheckUpdates ?? true,
+    dismissedObsidianVaults: state.dismissedObsidianVaults ?? [],
   };
 }
 
@@ -66,6 +74,31 @@ function normaliseUpdateStatus(status: BindingUpdateStatus): UpdateStatus {
     currentVersion: status.currentVersion || '0.0.0-dev',
     canAutoInstall: Boolean(status.canAutoInstall),
     releases: status.releases ?? [],
+  };
+}
+
+function normaliseObsidianVault(v: BindingObsidianVaultInfo): ObsidianVaultInfo {
+  return {
+    ...v,
+    pluginStatus: (v.pluginStatus || 'not-installed') as ObsidianPluginStatus,
+  };
+}
+
+function normaliseObsidianStatus(status: BindingObsidianStatus): ObsidianStatus {
+  return {
+    ...status,
+    bundledVersion: status.bundledVersion || '0.0.0-dev',
+    vaults: (status.vaults ?? []).map(normaliseObsidianVault),
+    activeVaultObsidian: status.activeVaultObsidian
+      ? normaliseObsidianVault(status.activeVaultObsidian)
+      : null,
+  };
+}
+
+function normaliseMigrationResult(res: BindingVaultMigrationResult): VaultMigrationResult {
+  return {
+    ...res,
+    errors: res.errors ?? [],
   };
 }
 
@@ -256,5 +289,42 @@ export const backend = {
 
   deleteEntry(vaultID: string, relPath: string): Promise<void> {
     return invoke(() => AppBinding.DeleteEntry(vaultID, relPath));
+  },
+
+  async migrateVaultMaps(vaultID: string): Promise<VaultMigrationResult> {
+    return normaliseMigrationResult(await invoke(() => AppBinding.MigrateVaultMaps(vaultID)));
+  },
+
+  dismissObsidianPrompt(vaultPath: string): Promise<void> {
+    return invoke(() => AppBinding.DismissObsidianPrompt(vaultPath));
+  },
+
+  async getObsidianStatus(): Promise<ObsidianStatus> {
+    return normaliseObsidianStatus(await invoke(() => AppBinding.GetObsidianStatus()));
+  },
+
+  async installObsidianPlugin(
+    vaultPath: string,
+    enableInObsidian: boolean,
+  ): Promise<ObsidianVaultInfo> {
+    return normaliseObsidianVault(
+      await invoke(() => AppBinding.InstallObsidianPlugin(vaultPath, enableInObsidian)),
+    );
+  },
+
+  async uninstallObsidianPlugin(vaultPath: string): Promise<ObsidianVaultInfo> {
+    return normaliseObsidianVault(
+      await invoke(() => AppBinding.UninstallObsidianPlugin(vaultPath)),
+    );
+  },
+
+  async upgradeAllObsidianPlugins(): Promise<ObsidianStatus> {
+    return normaliseObsidianStatus(await invoke(() => AppBinding.UpgradeAllObsidianPlugins()));
+  },
+
+  async migrateObsidianVaultMaps(vaultPath: string): Promise<VaultMigrationResult> {
+    return normaliseMigrationResult(
+      await invoke(() => AppBinding.MigrateObsidianVaultMaps(vaultPath)),
+    );
   },
 };

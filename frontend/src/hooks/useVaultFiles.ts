@@ -1,60 +1,39 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { backend } from '../api/backend';
 import { parseMarkdownToMap } from '../state/markdownMap';
 import { normaliseMindMap, parseJsonToMap } from '../state/normaliseMap';
-import { createHistory } from '../state/history';
 import {
-  extractTitleFromPath,
   findFirstMapPath,
   getParentFolder,
   isPathInside,
   remapPathPrefix,
 } from '../state/paths';
+import { extractTitleFromPath, hasMapSuffix } from '../state/schemaVersion';
 import type { AppState, MindMap, OpenMapResponse, TreeEntry } from '../types/mindmap';
 import type { Toasts } from './useToast';
-import type { MapSession } from './useMapSession';
-import type { Panels } from './usePanels';
-import type { PendingSaveTarget, SavePipeline } from './useSavePipeline';
-import type { InlineEditing } from './useInlineEditing';
-import type { Find } from './useFind';
+import type { AppStateStore } from './useAppState';
+import type { MindMapEditor } from './useMindMapEditor';
+import type { PendingSaveTarget } from './useSavePipeline';
 
 const MAX_IMPORT_FILE_BYTES = 10 * 1024 * 1024;
 
 /** Vaults, folders, and map files: loads them, and keeps the open map in step with them. */
 export function useVaultFiles({
   toasts,
-  session,
-  panels,
-  saves,
-  editing,
-  find,
+  store,
+  editor,
 }: {
   toasts: Toasts;
-  session: MapSession;
-  panels: Panels;
-  saves: SavePipeline;
-  editing: InlineEditing;
-  find: Find;
+  store: AppStateStore;
+  editor: MindMapEditor;
 }) {
   const { showToast, showError } = toasts;
-  const {
-    historyRef,
-    latestVaultIdRef,
-    latestMapPathRef,
-    applyHistory,
-    applyActiveMapPath,
-    applySelectedRelationshipId,
-    applyConnectingFromId,
-    applySelectedId,
-    applyFocusNodeId,
-    clearEditingState,
-  } = session;
-  const { setDetailsOpen, setContextMenu } = panels;
-  const { resetSaveState, flushSave, cancelQueuedSave, requeueSave, followMovedMap } = saves;
-  const { commitActiveEditSync } = editing;
-  const { closeFind } = find;
+  const { setAppState } = store;
+  const { historyRef, latestVaultIdRef, latestMapPathRef, applyHistory } = editor.session;
+  const { flushSave, cancelQueuedSave, requeueSave, followMovedMap } = editor.saves;
+  const { commitActiveEditSync } = editor.editing;
+  const { openDocument, closeDocument } = editor.document;
 
-  const [appState, setAppState] = useState<AppState | null>(null);
   const [tree, setTree] = useState<TreeEntry[]>([]);
   const [selectedFolderRel, setSelectedFolderRel] = useState<string>('');
 
@@ -70,11 +49,6 @@ export function useVaultFiles({
     };
   }, []);
 
-  const activeVault = useMemo(
-    () => appState?.vaults.find((v) => v.id === appState.activeVaultId) ?? null,
-    [appState],
-  );
-
   const confirmFlushBeforeNavigation = useCallback(async (): Promise<boolean> => {
     commitActiveEditSync();
     const ok = await flushSave();
@@ -86,52 +60,27 @@ export function useVaultFiles({
     );
   }, [commitActiveEditSync, flushSave]);
 
-  /** Selects `rootId` and clears everything that belonged to the previous map. */
-  const resetInteraction = useCallback(
-    (rootId: string) => {
-      applySelectedId(rootId);
-      applySelectedRelationshipId(null);
-      applyConnectingFromId(null);
-      clearEditingState();
-      applyFocusNodeId(null);
-      setContextMenu(null);
-      closeFind();
-    },
-    [
-      applyConnectingFromId,
-      applyFocusNodeId,
-      applySelectedId,
-      applySelectedRelationshipId,
-      clearEditingState,
-      closeFind,
-      setContextMenu,
-    ],
-  );
-
-  const clearActiveMapState = useCallback(() => {
-    applyActiveMapPath(null);
-    applyHistory(null);
-    resetInteraction('root');
-    setDetailsOpen(false);
-    resetSaveState('', null);
-  }, [applyActiveMapPath, applyHistory, resetInteraction, resetSaveState, setDetailsOpen]);
-
-  const openNormalisedMap = useCallback(
+  const openMapResponse = useCallback(
     (vaultId: string, res: OpenMapResponse, folderRel = getParentFolder(res.path)) => {
-      const normalised = normaliseMindMap(res.map, extractTitleFromPath(res.path));
-      applyActiveMapPath(res.path);
-      applyHistory(createHistory(normalised));
-      resetInteraction(normalised.root.id);
-      resetSaveState(vaultId, res.path);
+      const { path, map, compatibility, migratedFromVersion } = res;
+      const normalised = normaliseMindMap(map, extractTitleFromPath(path));
+      // Keep the version of a map from a newer YourMind, so that nothing can save it as older.
+      normalised.version = Math.max(normalised.version, map.version);
+      openDocument(vaultId, path, normalised, compatibility ?? null);
       setSelectedFolderRel(folderRel);
+      if (migratedFromVersion) {
+        showToast(
+          `Migrated “${normalised.title}” from schema v${migratedFromVersion} → v${normalised.version}`,
+        );
+      }
     },
-    [applyActiveMapPath, applyHistory, resetInteraction, resetSaveState],
+    [openDocument, showToast],
   );
 
   const handleCloseProblematicMap = useCallback(() => {
-    clearActiveMapState();
+    closeDocument();
     showToast('Closed problematic map');
-  }, [clearActiveMapState, showToast]);
+  }, [closeDocument, showToast]);
 
   const loadMapFromVault = useCallback(
     async (vaultId: string, relPath: string, opts?: { skipFlush?: boolean }): Promise<boolean> => {
@@ -147,7 +96,7 @@ export function useVaultFiles({
         if (seq !== mapLoadSeqRef.current || latestVaultIdRef.current !== vaultId) {
           return false;
         }
-        openNormalisedMap(vaultId, res);
+        openMapResponse(vaultId, res);
         return true;
       } catch (err) {
         if (seq !== mapLoadSeqRef.current) {
@@ -157,7 +106,7 @@ export function useVaultFiles({
         return false;
       }
     },
-    [confirmFlushBeforeNavigation, latestVaultIdRef, openNormalisedMap, showError],
+    [confirmFlushBeforeNavigation, latestVaultIdRef, openMapResponse, showError],
   );
 
   const handleOpenMap = (relPath: string) => {
@@ -175,7 +124,7 @@ export function useVaultFiles({
 
       // Immediately clear previous vault state so a slow or failing vault never leaks old map data
       setTree([]);
-      clearActiveMapState();
+      closeDocument();
       setSelectedFolderRel('');
 
       if (!state.activeVaultId) {
@@ -196,7 +145,7 @@ export function useVaultFiles({
           try {
             const res = await backend.readMap(state.activeVaultId, mapPath);
             if (isStale()) return;
-            openNormalisedMap(state.activeVaultId, res);
+            openMapResponse(state.activeVaultId, res);
             return;
           } catch (err) {
             if (isStale()) return;
@@ -207,12 +156,12 @@ export function useVaultFiles({
       } catch (err) {
         if (vaultSeq !== vaultLoadSeqRef.current) return;
         setTree([]);
-        clearActiveMapState();
+        closeDocument();
         setSelectedFolderRel('');
         showError(err, 'Could not read vault folder');
       }
     },
-    [clearActiveMapState, latestVaultIdRef, openNormalisedMap, showError],
+    [closeDocument, latestVaultIdRef, openMapResponse, showError],
   );
 
   const refreshTree = useCallback(async () => {
@@ -327,7 +276,7 @@ export function useVaultFiles({
       if (latestVaultIdRef.current !== vaultId || seq !== mapLoadSeqRef.current) {
         return false;
       }
-      openNormalisedMap(vaultId, created, folderRel);
+      openMapResponse(vaultId, created, folderRel);
       if (!opts?.quiet) {
         showToast(`Saved in ${folderRel || 'vault root'}`);
       }
@@ -404,7 +353,7 @@ export function useVaultFiles({
       if (latestVaultIdRef.current !== vaultId || seq !== mapLoadSeqRef.current) return;
       await refreshTree();
       if (latestVaultIdRef.current !== vaultId || seq !== mapLoadSeqRef.current) return;
-      openNormalisedMap(vaultId, dup);
+      openMapResponse(vaultId, dup);
       showToast(`Duplicated as “${extractTitleFromPath(dup.path)}”`);
     } catch (err) {
       showError(err, 'Duplicate failed');
@@ -449,7 +398,7 @@ export function useVaultFiles({
       );
 
       if (isDeletingActiveMap) {
-        clearActiveMapState();
+        closeDocument();
         const nextMap = findFirstMapPath(entries);
         if (nextMap) {
           await loadMapFromVault(vaultId, nextMap, { skipFlush: true });
@@ -470,8 +419,9 @@ export function useVaultFiles({
     }
     try {
       const text = await file.text();
-      const baseTitle = file.name.replace(/\.(ymind\.json|json|md|markdown)$/i, '');
-      const imported = file.name.toLowerCase().endsWith('.json')
+      const baseTitle = file.name.replace(/\.(ymind\.json|ymind|json|md|markdown)$/i, '');
+      const isMapFile = hasMapSuffix(file.name) || /\.json$/i.test(file.name);
+      const imported = isMapFile
         ? parseJsonToMap(text, baseTitle)
         : parseMarkdownToMap(text, baseTitle);
       const created = await handleCreateMap(folderRel, imported.title || baseTitle, imported, {
@@ -486,13 +436,11 @@ export function useVaultFiles({
   };
 
   return {
-    appState,
-    setAppState,
     tree,
     selectedFolderRel,
     setSelectedFolderRel,
-    activeVault,
     handleCloseProblematicMap,
+    confirmFlushBeforeNavigation,
     loadVaultContents,
     refreshTree,
     handleAddVault,

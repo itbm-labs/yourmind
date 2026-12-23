@@ -1,44 +1,20 @@
 import { useEffect, useEffectEvent } from 'react';
 import { isTextInput } from '../state/dom';
 import { findSpatialNeighbor } from '../state/layoutEngine';
-import type { MapSession } from './useMapSession';
-import type { Panels } from './usePanels';
-import type { InlineEditing } from './useInlineEditing';
-import type { MapEdits } from './useMapEdits';
-import type { NodeActions } from './useNodeActions';
-import type { Connections } from './useConnections';
-import type { Find } from './useFind';
-import type { MapView } from './useMapView';
-import type { NodeClipboardActions } from './useNodeClipboard';
-import type { Updates } from './useUpdates';
-import type { PanelActions } from './usePanelActions';
+import type { MindMapEditor } from './useMindMapEditor';
 
-/** Keyboard shortcuts for the whole window. */
-export function useKeyboardShortcuts({
-  session,
-  panels,
-  editing,
-  edits,
-  nodes,
-  connections,
-  find,
-  view,
-  clipboardActions,
-  updates,
-  panelActions,
-}: {
-  session: MapSession;
-  panels: Panels;
-  editing: InlineEditing;
-  edits: MapEdits;
-  nodes: NodeActions;
-  connections: Connections;
-  find: Find;
-  view: MapView;
-  clipboardActions: NodeClipboardActions;
-  updates: Updates;
-  panelActions: PanelActions;
-}) {
+/** The parts of the keyboard shortcuts that depend on the app around the editor. */
+export interface HostShortcuts {
+  onToggleOutline: () => void;
+  /** Handles a Ctrl or Cmd shortcut that only this app has. Returns true if it used the key. */
+  onShortcut?: (key: string, typing: boolean) => boolean;
+  onCloseDialogs?: () => void;
+}
+
+/** Keyboard shortcuts for the editor. */
+export function useKeyboardShortcuts(editor: MindMapEditor, hostShortcuts: HostShortcuts) {
+  const { session, panels, editing, edits, nodes, connections, find, view, ownsEvent } = editor;
+  const { clipboardActions, panelActions } = editor;
   const {
     selectedId,
     editingId,
@@ -49,22 +25,15 @@ export function useKeyboardShortcuts({
     applySelectedRelationshipId,
     applySelectedId,
     applyFocusNodeId,
-    activeMap,
   } = session;
   const {
-    setSidebarOpen,
     detailsOpen,
     setDetailsOpen,
-    setVaultModalOpen,
-    paletteOpen,
-    setPaletteOpen,
     setExportOpen,
     setShortcutsOpen,
-    setUpdateModalOpen,
     contextMenu,
     setContextMenu,
     detailsDrawerRef,
-    handleToggleOutline,
     anyModalOpen,
   } = panels;
   const {
@@ -89,25 +58,22 @@ export function useKeyboardShortcuts({
   const { findOpen, closeFind } = find;
   const { effectiveRoot, layoutResult, fitToScreen, zoomIn, zoomOut, resetZoom } = view;
   const { handleClipboardShortcut } = clipboardActions;
-  const { updateStatusRef } = updates;
   const {
     handleToggleDetails,
     handleToggleInspector,
     handleManualSave,
     handleOpenExport,
     handleOpenFind,
-    handleOpenPalette,
   } = panelActions;
 
+  // The canvas is not on screen while the version guard covers the map.
+  const activeMap = editor.document.showVersionGuard ? null : session.activeMap;
   const rootBoundary = effectiveRoot?.id ?? null;
 
   const closeModals = () => {
-    setVaultModalOpen(false);
-    setPaletteOpen(false);
     setExportOpen(false);
     setShortcutsOpen(false);
-    // The app is about to restart, so keep the progress visible.
-    if (updateStatusRef.current.state !== 'installing') setUpdateModalOpen(false);
+    hostShortcuts.onCloseDialogs?.();
   };
 
   /** Shortcuts that also work while a panel, a dialog, or a text field has focus. */
@@ -116,21 +82,16 @@ export function useKeyboardShortcuts({
     const key = e.key.toLowerCase();
     const hasMap = activeMap !== null;
 
-    if (key === 'k') {
-      if (paletteOpen) setPaletteOpen(false);
-      else if (!anyModalOpen) handleOpenPalette();
-      return true;
-    }
+    if (hostShortcuts.onShortcut?.(key, typing)) return true;
     if (key === 's') {
       void handleManualSave();
       return true;
     }
     if (anyModalOpen) return false;
 
-    if (key === 'o' && e.shiftKey) handleToggleOutline();
+    if (key === 'o' && e.shiftKey) hostShortcuts.onToggleOutline();
     else if (key === 'e' && hasMap) handleOpenExport();
     else if (key === 'f' && hasMap) handleOpenFind();
-    else if (key === 'b' && !typing) setSidebarOpen((open) => !open);
     else if (key === 'i' && !typing) handleToggleInspector();
     else if (key === 'enter' && hasMap && !typing && editingId === null) handleToggleDetails();
     else return false;
@@ -259,7 +220,7 @@ export function useKeyboardShortcuts({
 
   const onKeyDown = useEffectEvent((e: KeyboardEvent) => {
     // Leave keys alone while an input method composes a character.
-    if (e.isComposing || e.keyCode === 229) return;
+    if (e.isComposing || e.keyCode === 229 || !ownsEvent(e)) return;
     if (handleKey(e)) e.preventDefault();
   });
 

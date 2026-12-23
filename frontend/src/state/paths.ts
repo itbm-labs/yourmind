@@ -1,10 +1,5 @@
 import type { TreeEntry } from '../types/mindmap';
 
-export function extractTitleFromPath(relPath: string): string {
-  const base = relPath.slice(relPath.lastIndexOf('/') + 1);
-  return base.replace(/\.ymind\.json$/i, '') || 'Untitled map';
-}
-
 export function getParentFolder(relPath: string): string {
   const slash = relPath.lastIndexOf('/');
   return slash > 0 ? relPath.slice(0, slash) : '';

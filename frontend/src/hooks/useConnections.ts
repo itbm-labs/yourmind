@@ -32,6 +32,7 @@ export function useConnections({
   const { showToast } = toasts;
   const {
     historyRef,
+    isReadOnlyRef,
     selectedRelationshipIdRef,
     connectingFromIdRef,
     applySelectedRelationshipId,
@@ -45,12 +46,19 @@ export function useConnections({
 
   const handleStartConnect = useCallback(
     (fromId: string) => {
+      if (isReadOnlyRef.current) return;
       commitActiveEditSync();
       setContextMenu(null);
       applySelectedRelationshipId(null);
       applyConnectingFromId(fromId);
     },
-    [applyConnectingFromId, applySelectedRelationshipId, commitActiveEditSync, setContextMenu],
+    [
+      applyConnectingFromId,
+      applySelectedRelationshipId,
+      commitActiveEditSync,
+      isReadOnlyRef,
+      setContextMenu,
+    ],
   );
 
   const handleCancelConnect = useCallback(() => {
@@ -67,6 +75,7 @@ export function useConnections({
 
   const handleCreateRelationship = useCallback(
     (fromId: string, toId: string) => {
+      if (isReadOnlyRef.current) return;
       commitActiveEditSync();
       applyConnectingFromId(null);
       const prevHist = historyRef.current;
@@ -92,6 +101,7 @@ export function useConnections({
       commitActiveEditSync,
       commitDocument,
       historyRef,
+      isReadOnlyRef,
       showToast,
     ],
   );

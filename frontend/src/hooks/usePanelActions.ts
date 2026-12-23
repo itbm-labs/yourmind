@@ -1,5 +1,4 @@
 import { useCallback } from 'react';
-import { backend } from '../api/backend';
 import type { NodeDetailSection } from '../types/mindmap';
 import type { Toasts } from './useToast';
 import type { MapSession } from './useMapSession';
@@ -27,16 +26,14 @@ export function usePanelActions({
   nodes: NodeActions;
   find: Find;
 }) {
-  const { showToast, showError } = toasts;
-  const { historyRef } = session;
+  const { showToast } = toasts;
+  const { historyRef, isReadOnlyRef } = session;
   const {
     inspectorOpen,
     setInspectorOpen,
     detailsOpen,
     setDetailsOpen,
     setDetailsFocusRequest,
-    setVaultModalOpen,
-    setPaletteOpen,
     setExportOpen,
     setShortcutsOpen,
     setContextMenu,
@@ -48,6 +45,7 @@ export function usePanelActions({
   const { selectAndRevealNode } = nodes;
   const { openFind } = find;
 
+  /** Call this before something opens over the canvas. */
   const prepareToOpen = useCallback(() => {
     commitActiveEditSync();
     setContextMenu(null);
@@ -80,11 +78,19 @@ export function usePanelActions({
   }, [detailsOpen, prepareToOpen, setDetailsOpen, setInspectorOpen]);
 
   const handleToggleInspector = useCallback(() => {
+    if (isReadOnlyRef.current) return;
     detailsDrawerRef.current?.flushPendingNote();
     setContextMenu(null);
     if (!inspectorOpen) setDetailsOpen(false);
     setInspectorOpen(!inspectorOpen);
-  }, [detailsDrawerRef, inspectorOpen, setContextMenu, setDetailsOpen, setInspectorOpen]);
+  }, [
+    detailsDrawerRef,
+    inspectorOpen,
+    isReadOnlyRef,
+    setContextMenu,
+    setDetailsOpen,
+    setInspectorOpen,
+  ]);
 
   const handleOpenExport = useCallback(() => {
     prepareToOpen();
@@ -94,47 +100,29 @@ export function usePanelActions({
     prepareToOpen();
     if (historyRef.current) openFind();
   }, [historyRef, openFind, prepareToOpen]);
-  const handleOpenPalette = useCallback(() => {
-    prepareToOpen();
-    setPaletteOpen(true);
-  }, [prepareToOpen, setPaletteOpen]);
   const handleOpenShortcuts = useCallback(() => {
     prepareToOpen();
     setShortcutsOpen(true);
   }, [prepareToOpen, setShortcutsOpen]);
-  const handleOpenAcknowledgements = useCallback(async () => {
-    prepareToOpen();
-    try {
-      await backend.openAcknowledgements();
-    } catch (err) {
-      showError(err, 'Unable to open the acknowledgements');
-    }
-  }, [prepareToOpen, showError]);
-  const handleOpenVaultModal = useCallback(() => {
-    prepareToOpen();
-    setVaultModalOpen(true);
-  }, [prepareToOpen, setVaultModalOpen]);
 
   const handleManualSave = useCallback(async () => {
     commitActiveEditSync();
-    if (!historyRef.current?.present) return;
+    if (!historyRef.current?.present || isReadOnlyRef.current) return;
     const ok = await flushSave();
     if (ok) {
       showToast('Saved to vault');
     }
-  }, [commitActiveEditSync, flushSave, historyRef, showToast]);
+  }, [commitActiveEditSync, flushSave, historyRef, isReadOnlyRef, showToast]);
 
   return {
+    prepareToOpen,
     handleOpenNodeDetails,
     handleToggleDetails,
     handleToggleInspector,
     handleManualSave,
-    handleOpenAcknowledgements,
     handleOpenExport,
     handleOpenFind,
-    handleOpenPalette,
     handleOpenShortcuts,
-    handleOpenVaultModal,
   };
 }
 

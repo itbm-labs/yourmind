@@ -84,6 +84,7 @@ tasks:
       - exclude: node_modules/**/*
     generates:
       - dist/**/*
+      - ../internal/obsidian/dist/**/*
     deps:
       - task: install:frontend:deps
       - task: generate:bindings

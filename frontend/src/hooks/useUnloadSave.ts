@@ -1,22 +1,11 @@
 import { useEffect } from 'react';
-import { backend } from '../api/backend';
 import { trimLabelDraft } from '../state/mapHelpers';
 import { findNode, resolveCanonicalNodeId, updateNode, updateRelationship } from '../state/treeOps';
 import type { MindMap } from '../types/mindmap';
-import type { MapSession } from './useMapSession';
-import type { Panels } from './usePanels';
-import type { SavePipeline } from './useSavePipeline';
+import type { MindMapEditor } from './useMindMapEditor';
 
 /** Warns about unsaved changes when the window closes, and tries to save them. */
-export function useUnloadSave({
-  session,
-  panels,
-  saves,
-}: {
-  session: MapSession;
-  panels: Panels;
-  saves: SavePipeline;
-}) {
+export function useUnloadSave({ host, session, panels, saves }: MindMapEditor) {
   const {
     historyRef,
     latestVaultIdRef,
@@ -96,7 +85,7 @@ export function useUnloadSave({
         const targetPath = pending?.mapPath ?? mapPath;
         const targetKey = `${targetVault}::${targetPath}`;
         clearSaveTimer();
-        void backend
+        void host
           .saveMap(targetVault, targetPath, unloadDoc)
           .then(() => {
             if (
@@ -142,6 +131,7 @@ export function useUnloadSave({
     editingRelSessionRef,
     editingSessionRef,
     historyRef,
+    host,
     latestMapPathRef,
     latestVaultIdRef,
     pendingSaveRef,

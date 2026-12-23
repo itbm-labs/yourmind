@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/itbm-labs/yourmind/internal/config"
+	"github.com/itbm-labs/yourmind/internal/obsidian"
 	"github.com/itbm-labs/yourmind/internal/update"
 	"github.com/itbm-labs/yourmind/internal/vault"
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -306,6 +308,153 @@ func TestAppNodeDetailsURLAndAttachments(t *testing.T) {
 		if err := app.RevealAttachment(v.ID, att.Path); err != nil {
 			t.Errorf("RevealAttachment(%s) should still be allowed: %v", scriptName, err)
 		}
+	}
+}
+
+func TestAppObsidianIntegrationAndEmbeddedBundle(t *testing.T) {
+	store, err := config.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	vaultSvc := vault.NewService(store)
+	vaultSvc.SetAppVersionProvider(func() string { return "1.2.0" })
+	app := NewApp(vaultSvc)
+
+	// Unattached Obsidian service must fail gracefully without panicking.
+	if st := app.GetObsidianStatus(); len(st.Vaults) != 0 || st.BundleAvailable {
+		t.Fatalf("expected empty status before SetObsidian, got %+v", st)
+	}
+	if _, err := app.InstallObsidianPlugin("/tmp/nope", true); err == nil {
+		t.Fatalf("expected error from InstallObsidianPlugin before SetObsidian")
+	}
+
+	// Set up two local Obsidian vaults and a temporary obsidian.json.
+	rootTmp := t.TempDir()
+	vaultA := filepath.Join(rootTmp, "NotesVault")
+	vaultB := filepath.Join(rootTmp, "ArchiveVault")
+	if err := os.MkdirAll(filepath.Join(vaultA, ".obsidian"), 0o755); err != nil {
+		t.Fatalf("mkdir vaultA .obsidian: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(vaultB, ".obsidian", "plugins", "yourmind"), 0o755); err != nil {
+		t.Fatalf("mkdir vaultB plugin dir: %v", err)
+	}
+
+	// Seed a legacy v1 .ymind.json file in vaultA and register vaultA in YourMind.
+	legacyDoc := `{"version":1,"id":"m1","title":"Legacy","createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z","settings":{"layout":"mindmap","theme":"midnight","edgeStyle":"curved","background":"dots","branchColors":["#6366f1"]},"root":{"id":"root","text":"Legacy","children":[]}}`
+	if err := os.WriteFile(filepath.Join(vaultA, "Legacy.ymind.json"), []byte(legacyDoc), 0o644); err != nil {
+		t.Fatalf("write legacy map: %v", err)
+	}
+	if _, err := app.AddVault(vaultA, "NotesVault", false, false); err != nil {
+		t.Fatalf("AddVault(vaultA): %v", err)
+	}
+
+	// Seed an older 0.1.0 plugin manifest in vaultB.
+	oldManifest := `{"id":"yourmind","name":"YourMind","version":"0.1.0","minAppVersion":"1.4.0","description":"Old","author":"ITBM Labs","isDesktopOnly":false}`
+	if err := os.WriteFile(filepath.Join(vaultB, ".obsidian", "plugins", "yourmind", "manifest.json"), []byte(oldManifest), 0o644); err != nil {
+		t.Fatalf("write old manifest: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(vaultB, ".obsidian", "plugins", "yourmind", "main.js"), []byte("module.exports={};"), 0o644); err != nil {
+		t.Fatalf("write old main.js: %v", err)
+	}
+
+	obsJSONPath := filepath.Join(rootTmp, "obsidian.json")
+	obsJSONBytes, err := json.Marshal(map[string]any{
+		"vaults": map[string]any{
+			"a1": map[string]any{"path": vaultA, "ts": 200, "open": true},
+			"b2": map[string]any{"path": vaultB, "ts": 100, "open": false},
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshal obsidian.json: %v", err)
+	}
+	if err := os.WriteFile(obsJSONPath, obsJSONBytes, 0o644); err != nil {
+		t.Fatalf("write obsidian.json: %v", err)
+	}
+
+	obsSvc := obsidian.NewService(store, vaultSvc)
+	obsSvc.SetConfigPathsProvider(func() []string { return []string{obsJSONPath} })
+	obsSvc.SetAppVersionProvider(func() string { return "1.2.0" })
+
+	// If the real compiled Obsidian bundle is embedded (e.g. during `make test` / CI), validate it!
+	mainJS, stylesCSS, hasRealBundle := obsidian.EmbeddedBundle()
+	if hasRealBundle {
+		if len(mainJS) < 1000 || !strings.Contains(string(mainJS), "module.exports") {
+			t.Fatalf("embedded Obsidian main.js looks invalid (len=%d)", len(mainJS))
+		}
+		if strings.Contains(string(mainJS), "@wailsio") {
+			t.Fatalf("embedded Obsidian main.js must not contain @wailsio runtime references")
+		}
+		if len(stylesCSS) < 500 || !strings.Contains(string(stylesCSS), ".yourmind-root") {
+			t.Fatalf("embedded Obsidian styles.css must be non-empty and scoped under .yourmind-root")
+		}
+	} else {
+		obsSvc.SetBundleProvider(func() ([]byte, []byte, bool) {
+			return []byte("module.exports = class YourMindPlugin {};\n"), []byte(".yourmind-root { color: inherit; }\n"), true
+		})
+	}
+	app.SetObsidian(obsSvc)
+
+	status := app.GetObsidianStatus()
+	if !status.ObsidianDetected || !status.BundleAvailable || status.BundledVersion != "1.2.0" {
+		t.Fatalf("unexpected Obsidian status header: %+v", status)
+	}
+	if len(status.Vaults) != 2 {
+		t.Fatalf("expected 2 discovered Obsidian vaults, got %d (%+v)", len(status.Vaults), status.Vaults)
+	}
+
+	// Install into vaultA and verify manifest version stamp and community-plugins.json enablement.
+	installedA, err := app.InstallObsidianPlugin(vaultA, true)
+	if err != nil {
+		t.Fatalf("InstallObsidianPlugin(vaultA): %v", err)
+	}
+	if installedA.PluginStatus != "up-to-date" || installedA.InstalledVersion != "1.2.0" || !installedA.PluginEnabled {
+		t.Fatalf("unexpected installed vaultA status: %+v", installedA)
+	}
+	if installedA.LegacyMapCount != 1 {
+		t.Fatalf("expected 1 legacy map in vaultA before migration, got %d", installedA.LegacyMapCount)
+	}
+
+	// UpgradeAll should upgrade vaultB from 0.1.0 to 1.2.0.
+	afterUpgrade, err := app.UpgradeAllObsidianPlugins()
+	if err != nil {
+		t.Fatalf("UpgradeAllObsidianPlugins: %v", err)
+	}
+	for _, v := range afterUpgrade.Vaults {
+		if v.PluginStatus != "up-to-date" || v.InstalledVersion != "1.2.0" {
+			t.Fatalf("expected all vaults up-to-date after UpgradeAll, got %+v", v)
+		}
+	}
+
+	// Migrate legacy .ymind.json maps in vaultA to .ymind (schema v2).
+	mig, err := app.MigrateObsidianVaultMaps(vaultA)
+	if err != nil {
+		t.Fatalf("MigrateObsidianVaultMaps(vaultA): %v", err)
+	}
+	if mig.RenamedCount != 1 || mig.MigratedCount != 1 || len(mig.Errors) != 0 {
+		t.Fatalf("unexpected migration result: %+v", mig)
+	}
+	if _, err := os.Stat(filepath.Join(vaultA, "Legacy.ymind")); err != nil {
+		t.Fatalf("expected migrated Legacy.ymind to exist: %v", err)
+	}
+
+	// Dismissing the prompt records the vault path in AppState.
+	if err := app.DismissObsidianPrompt(vaultA); err != nil {
+		t.Fatalf("DismissObsidianPrompt: %v", err)
+	}
+	if len(app.GetState().DismissedObsidianVaults) != 1 {
+		t.Fatalf("expected 1 dismissed Obsidian vault, got %+v", app.GetState().DismissedObsidianVaults)
+	}
+
+	// Uninstalling removes the plugin directory while preserving .ymind files.
+	removedA, err := app.UninstallObsidianPlugin(vaultA)
+	if err != nil {
+		t.Fatalf("UninstallObsidianPlugin(vaultA): %v", err)
+	}
+	if removedA.PluginStatus != "not-installed" {
+		t.Fatalf("expected not-installed after uninstall, got %+v", removedA)
+	}
+	if _, err := os.Stat(filepath.Join(vaultA, "Legacy.ymind")); err != nil {
+		t.Fatalf("uninstalling plugin must not delete user maps: %v", err)
 	}
 }
 

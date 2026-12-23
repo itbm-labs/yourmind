@@ -83,6 +83,8 @@ type MenuRow = MenuItemDef | { sep: true; id: string };
 
 interface ContextMenuProps {
   menu: ContextMenuState;
+  containerWidth?: number;
+  containerHeight?: number;
   canPaste: boolean;
   canPasteLinked: boolean;
   pasteLinkedHint?: string;
@@ -115,7 +117,7 @@ interface ContextMenuProps {
   onResetZoom: () => void;
   onExpandAll: () => void;
   onCollapseAll: () => void;
-  onOpenPalette: () => void;
+  onOpenPalette?: () => void;
 }
 
 const IS_MAC = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
@@ -123,6 +125,8 @@ const MODIFIER_KEYS = ['Alt', 'Control', 'Meta', 'Shift'];
 
 export const ContextMenu: React.FC<ContextMenuProps> = ({
   menu,
+  containerWidth,
+  containerHeight,
   canPaste,
   canPasteLinked,
   pasteLinkedHint,
@@ -391,31 +395,37 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
               icon: <FoldVertical size={14} />,
               run: onCollapseAll,
             },
-            { sep: true, id: 'sep-cmd' },
-            {
-              id: 'open-palette',
-              label: 'Command palette…',
-              shortcut: `${mod}K`,
-              icon: <Command size={14} />,
-              run: onOpenPalette,
-            },
+            ...(onOpenPalette
+              ? [
+                  { sep: true as const, id: 'sep-cmd' },
+                  {
+                    id: 'open-palette',
+                    label: 'Command palette…',
+                    shortcut: `${mod}K`,
+                    icon: <Command size={14} />,
+                    run: onOpenPalette,
+                  },
+                ]
+              : []),
           ];
 
   const actionableItems = rows.filter((r): r is MenuItemDef => !('sep' in r) && !r.disabled);
 
-  // Clamp position inside the viewport once rendered.
+  // Clamp position inside the active container (or viewport) once rendered.
   useLayoutEffect(() => {
     const el = menuRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
     const pad = 10;
-    const maxLeft = Math.max(pad, window.innerWidth - rect.width - pad);
-    const maxTop = Math.max(pad, window.innerHeight - rect.height - pad);
+    const boundW = containerWidth ?? window.innerWidth;
+    const boundH = containerHeight ?? window.innerHeight;
+    const maxLeft = Math.max(pad, boundW - rect.width - pad);
+    const maxTop = Math.max(pad, boundH - rect.height - pad);
     setPos({
       left: Math.min(Math.max(pad, menu.x), maxLeft),
       top: Math.min(Math.max(pad, menu.y), maxTop),
     });
-  }, [menu.x, menu.y, menu.kind]);
+  }, [menu.x, menu.y, menu.kind, containerWidth, containerHeight]);
 
   // Dismiss on outside click, wheel, blur, or keyboard navigation.
   useEffect(() => {

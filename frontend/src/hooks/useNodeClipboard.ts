@@ -52,6 +52,7 @@ export function useNodeClipboard({
   saves,
   editing,
   nodes,
+  ownsEvent,
 }: {
   toasts: Toasts;
   session: MapSession;
@@ -59,10 +60,12 @@ export function useNodeClipboard({
   saves: SavePipeline;
   editing: InlineEditing;
   nodes: NodeActions;
+  ownsEvent: (e: Event) => boolean;
 }) {
   const { showToast } = toasts;
   const {
     historyRef,
+    isReadOnlyRef,
     selectedIdRef,
     focusNodeIdRef,
     editingSessionRef,
@@ -118,6 +121,7 @@ export function useNodeClipboard({
 
   const handleCutNode = useCallback(
     (targetInstanceId?: string, opts?: { skipSystemWrite?: boolean }): string | null => {
+      if (isReadOnlyRef.current) return null;
       commitActiveEditSync();
       const doc = historyRef.current?.present;
       if (!doc) return null;
@@ -166,6 +170,7 @@ export function useNodeClipboard({
       focusNodeIdRef,
       handleDeleteNode,
       historyRef,
+      isReadOnlyRef,
       selectedIdRef,
       showToast,
     ],
@@ -173,6 +178,7 @@ export function useNodeClipboard({
 
   const handlePasteNormal = useCallback(
     async (targetInstanceId?: string, externalText?: string) => {
+      if (isReadOnlyRef.current) return;
       commitActiveEditSync();
       if (!historyRef.current) return;
       const parentInstId = targetInstanceId ?? selectedIdRef.current;
@@ -180,8 +186,9 @@ export function useNodeClipboard({
       // Windows returns clipboard text with CRLF line endings, whatever was written.
       const sysText = (externalText ?? (await readPlainTextFromClipboard())).replace(/\r\n/g, '\n');
 
+      // Another map can open while the clipboard is read.
       const prevHist = historyRef.current;
-      if (!prevHist) return;
+      if (!prevHist || isReadOnlyRef.current) return;
       const doc = prevHist.present;
       const clip = clipboardRef.current;
 
@@ -228,6 +235,7 @@ export function useNodeClipboard({
       commitActiveEditSync,
       commitDocument,
       historyRef,
+      isReadOnlyRef,
       selectedIdRef,
       showToast,
     ],
@@ -235,6 +243,7 @@ export function useNodeClipboard({
 
   const handlePasteLinked = useCallback(
     (targetInstanceId?: string) => {
+      if (isReadOnlyRef.current) return;
       commitActiveEditSync();
       const prevHist = historyRef.current;
       if (!prevHist) return;
@@ -265,7 +274,15 @@ export function useNodeClipboard({
       applySelectedId(res.newInstanceId);
       showToast(`Linked “${formatShortLabel(clip.node.text)}” (live-synced)`);
     },
-    [applySelectedId, commitActiveEditSync, commitDocument, historyRef, selectedIdRef, showToast],
+    [
+      applySelectedId,
+      commitActiveEditSync,
+      commitDocument,
+      historyRef,
+      isReadOnlyRef,
+      selectedIdRef,
+      showToast,
+    ],
   );
 
   const markAction = (type: ClipboardAction) => {
@@ -277,6 +294,7 @@ export function useNodeClipboard({
    * selected, or when `handleClipboardShortcut` has already dealt with the same key press.
    */
   const claimEvent = (e: ClipboardEvent, type: ClipboardAction): boolean => {
+    if (!ownsEvent(e)) return false;
     const isEditing = editingSessionRef.current !== null || editingRelSessionRef.current !== null;
     if (anyModalOpen || isEditing || !historyRef.current) return false;
     if (isTextInput(e.target) || hasSelectedText()) return false;

@@ -52,11 +52,12 @@ func (s *Service) createMapLocked(vaultID, folderRel, title string, initial *mod
 	}
 
 	now := time.Now().UTC().Format(time.RFC3339)
+	appVer := s.currentAppVersion()
 	var doc model.MindMap
 	if initial != nil {
 		doc = *initial
-		if doc.Version == 0 {
-			doc.Version = model.CurrentSchemaVersion
+		if doc.Version < model.CurrentSchemaVersion {
+			doc, _ = MigrateMindMap(doc)
 		}
 		if doc.ID == "" {
 			doc.ID = "map_" + shortID()
@@ -68,14 +69,18 @@ func (s *Service) createMapLocked(vaultID, folderRel, title string, initial *mod
 			doc.CreatedAt = now
 		}
 		doc.UpdatedAt = now
+		if appVer != "" {
+			doc.AppVersion = appVer
+		}
 	} else {
 		doc = model.MindMap{
-			Version:   model.CurrentSchemaVersion,
-			ID:        "map_" + shortID(),
-			Title:     displayTitle,
-			CreatedAt: now,
-			UpdatedAt: now,
-			Settings:  model.DefaultMapSettings(),
+			Version:    model.CurrentSchemaVersion,
+			AppVersion: appVer,
+			ID:         "map_" + shortID(),
+			Title:      displayTitle,
+			CreatedAt:  now,
+			UpdatedAt:  now,
+			Settings:   model.DefaultMapSettings(),
 			Root: &model.Node{
 				ID:       "root",
 				Text:     displayTitle,
@@ -125,13 +130,16 @@ func (s *Service) createMapLocked(vaultID, folderRel, title string, initial *mod
 	}
 	s.rememberLastMap(resolvedID, relPath)
 
+	compat := CheckMapCompatibility(doc.Version, doc.AppVersion, doc.MinAppVersion, appVer)
 	return model.OpenMapResponse{
-		Path: relPath,
-		Map:  doc,
+		Path:          relPath,
+		Map:           doc,
+		Compatibility: &compat,
 	}, nil
 }
 
-// ReadMap loads a .ymind.json mind map from the active vault.
+// ReadMap loads a .ymind or legacy .ymind.json mind map from the active vault,
+// running schema migration for older files and returning version compatibility metadata.
 func (s *Service) ReadMap(vaultID, relPath string) (model.OpenMapResponse, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -162,17 +170,37 @@ func (s *Service) readMapLocked(vaultID, relPath string, rememberLast bool) (mod
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		return model.OpenMapResponse{}, fmt.Errorf("parse map json: %w", err)
 	}
+
+	compat := CheckMapCompatibility(doc.Version, doc.AppVersion, doc.MinAppVersion, s.currentAppVersion())
+	migratedFrom := 0
+	if compat.Status == "migrated" {
+		doc, migratedFrom = MigrateMindMap(doc)
+	}
+
+	rawVersion := doc.Version
 	doc, err = normaliseMindMap(doc, stripMapSuffix(path.Base(norm)), false)
 	if err != nil {
 		return model.OpenMapResponse{}, err
 	}
+	// Preserve higher schema versions so callers can see the exact file version.
+	if rawVersion > model.CurrentSchemaVersion {
+		doc.Version = rawVersion
+	}
+
 	if rememberLast {
 		s.rememberLastMap(resolvedID, norm)
 	}
-	return model.OpenMapResponse{Path: norm, Map: doc}, nil
+	return model.OpenMapResponse{
+		Path:                norm,
+		Map:                 doc,
+		MigratedFromVersion: migratedFrom,
+		IsLegacyExtension:   model.IsLegacyMapSuffix(norm),
+		Compatibility:       &compat,
+	}, nil
 }
 
-// SaveMap writes a mind map atomically to its .ymind.json file inside the vault.
+// SaveMap writes a mind map atomically to its .ymind (or legacy .ymind.json) file inside the vault.
+// It refuses to overwrite a file on disk that was saved by a newer incompatible YourMind version.
 func (s *Service) SaveMap(vaultID, relPath string, doc model.MindMap) (model.MindMap, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -196,6 +224,8 @@ func (s *Service) SaveMap(vaultID, relPath string, doc model.MindMap) (model.Min
 		return model.MindMap{}, err
 	}
 
+	appVer := s.currentAppVersion()
+
 	if fi, serr := r.Lstat(filepath.FromSlash(norm)); serr == nil {
 		if fi.Mode()&os.ModeSymlink != 0 {
 			return model.MindMap{}, errors.New("refusing to write through symbolic link")
@@ -203,11 +233,31 @@ func (s *Service) SaveMap(vaultID, relPath string, doc model.MindMap) (model.Min
 		if fi.IsDir() {
 			return model.MindMap{}, errors.New("cannot save map over a directory")
 		}
+		// Guard against clobbering a file saved by a newer version of YourMind.
+		if existingRaw, rerr := readFileLimited(r, norm, maxMapFileBytes); rerr == nil {
+			var hdr mapHeader
+			if json.Unmarshal(existingRaw, &hdr) == nil {
+				diskCompat := CheckMapCompatibility(hdr.Version, hdr.AppVersion, hdr.MinAppVersion, appVer)
+				if IsWriteBlocked(diskCompat) {
+					return model.MindMap{}, errors.New(diskCompat.Reason)
+				}
+			}
+		}
 	} else if !errors.Is(serr, os.ErrNotExist) {
 		return model.MindMap{}, fmt.Errorf("inspect map path: %w", serr)
 	}
 
+	// Also guard against saving a payload claiming a newer schema/app version.
+	payloadCompat := CheckMapCompatibility(doc.Version, doc.AppVersion, doc.MinAppVersion, appVer)
+	if IsWriteBlocked(payloadCompat) {
+		return model.MindMap{}, errors.New(payloadCompat.Reason)
+	}
+
 	now := time.Now().UTC().Format(time.RFC3339)
+	doc.Version = model.CurrentSchemaVersion
+	if appVer != "" {
+		doc.AppVersion = appVer
+	}
 	if doc.ID == "" {
 		doc.ID = "map_" + shortID()
 	}
@@ -237,6 +287,9 @@ func (s *Service) DuplicateMap(vaultID, sourceRel string) (model.OpenMapResponse
 	if err != nil {
 		return model.OpenMapResponse{}, err
 	}
+	if loaded.Compatibility != nil && IsWriteBlocked(*loaded.Compatibility) {
+		return model.OpenMapResponse{}, errors.New(loaded.Compatibility.Reason)
+	}
 	baseTitle := loaded.Map.Title
 	if strings.TrimSpace(baseTitle) == "" {
 		baseTitle = stripMapSuffix(path.Base(loaded.Path))
@@ -247,4 +300,63 @@ func (s *Service) DuplicateMap(vaultID, sourceRel string) (model.OpenMapResponse
 	copyDoc.Title = copyTitle
 	copyDoc.CreatedAt = time.Now().UTC().Format(time.RFC3339)
 	return s.createMapLocked(vaultID, parentDir(loaded.Path), copyTitle, &copyDoc)
+}
+
+// MigrateVaultMaps converts legacy .ymind.json files to .ymind and upgrades older schema
+// versions inside a registered vault, updating last-opened map paths cleanly.
+func (s *Service) MigrateVaultMaps(vaultID string) (model.VaultMigrationResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	resolvedID, rootPath, err := s.resolveVault(vaultID)
+	if err != nil {
+		return model.VaultMigrationResult{}, err
+	}
+	res, renames, err := MigrateDirectoryMaps(rootPath, s.currentAppVersion())
+	if err != nil {
+		return res, err
+	}
+	if len(renames) > 0 {
+		_ = s.store.Update(func(cfg *model.AppConfig) error {
+			if prev, ok := cfg.LastMapByVault[resolvedID]; ok {
+				if next, renamed := renames[prev]; renamed {
+					cfg.LastMapByVault[resolvedID] = next
+				}
+			}
+			return nil
+		})
+	}
+	return res, nil
+}
+
+// MigrateVaultAtPath converts legacy .ymind.json files and old schemas inside any local
+// vault directory (such as a discovered Obsidian vault) and updates LastMapByVault if registered.
+func (s *Service) MigrateVaultAtPath(rawVaultPath string) (model.VaultMigrationResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	cleaned, err := normaliseLocalDir(rawVaultPath)
+	if err != nil {
+		return model.VaultMigrationResult{}, err
+	}
+	canon := canonicaliseExistingDir(cleaned)
+	res, renames, err := MigrateDirectoryMaps(canon, s.currentAppVersion())
+	if err != nil {
+		return res, err
+	}
+	if len(renames) > 0 {
+		_ = s.store.Update(func(cfg *model.AppConfig) error {
+			for _, v := range cfg.Vaults {
+				if canonicaliseExistingDir(v.Path) == canon {
+					if prev, ok := cfg.LastMapByVault[v.ID]; ok {
+						if next, renamed := renames[prev]; renamed {
+							cfg.LastMapByVault[v.ID] = next
+						}
+					}
+				}
+			}
+			return nil
+		})
+	}
+	return res, nil
 }

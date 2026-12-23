@@ -53,6 +53,7 @@ export function useNodeActions({
   const { showToast } = toasts;
   const {
     historyRef,
+    isReadOnlyRef,
     selectedIdRef,
     selectedRelationshipIdRef,
     focusNodeIdRef,
@@ -64,7 +65,7 @@ export function useNodeActions({
   } = session;
   const { commitDocument } = saves;
   const { beginNewChild, beginNewSibling, commitActiveEditSync } = editing;
-  const { commitRootMutation } = edits;
+  const { commitRootMutation, commitCollapseMutation } = edits;
 
   const handleUpdateNode = useCallback(
     (instanceId: string, patch: Partial<MindNode>) => {
@@ -103,14 +104,16 @@ export function useNodeActions({
 
   const handleAddChild = useCallback(
     (parentId: string = selectedIdRef.current) => {
+      if (isReadOnlyRef.current) return;
       commitActiveEditSync();
       if (historyRef.current) beginNewChild(historyRef.current, parentId);
     },
-    [beginNewChild, commitActiveEditSync, historyRef, selectedIdRef],
+    [beginNewChild, commitActiveEditSync, historyRef, isReadOnlyRef, selectedIdRef],
   );
 
   const handleAddSibling = useCallback(
     (targetId: string = selectedIdRef.current, position: 'after' | 'before' = 'after') => {
+      if (isReadOnlyRef.current) return;
       commitActiveEditSync();
       const prevHist = historyRef.current;
       if (!prevHist) return;
@@ -129,12 +132,14 @@ export function useNodeActions({
       focusNodeIdRef,
       handleAddChild,
       historyRef,
+      isReadOnlyRef,
       selectedIdRef,
     ],
   );
 
   const handleDeleteNode = useCallback(
     (nodeId: string, opts?: { silent?: boolean }): boolean => {
+      if (isReadOnlyRef.current) return false;
       commitActiveEditSync();
       const prevHist = historyRef.current;
       if (!prevHist) return false;
@@ -199,6 +204,7 @@ export function useNodeActions({
       commitDocument,
       focusNodeIdRef,
       historyRef,
+      isReadOnlyRef,
       selectedRelationshipIdRef,
       showToast,
     ],
@@ -206,6 +212,7 @@ export function useNodeActions({
 
   const handleDuplicateNode = useCallback(
     (nodeId: string) => {
+      if (isReadOnlyRef.current) return;
       commitActiveEditSync();
       const prevHist = historyRef.current;
       if (!prevHist) return;
@@ -220,12 +227,19 @@ export function useNodeActions({
       commitDocument(prevHist, { ...currentDoc, root });
       applySelectedId(composeSiblingInstanceId(nodeId, newNodeId));
     },
-    [applySelectedId, commitActiveEditSync, commitDocument, focusNodeIdRef, historyRef],
+    [
+      applySelectedId,
+      commitActiveEditSync,
+      commitDocument,
+      focusNodeIdRef,
+      historyRef,
+      isReadOnlyRef,
+    ],
   );
 
   const handleToggleCollapse = useCallback(
     (nodeId: string) => {
-      const changed = commitRootMutation((root) => toggleCollapseNode(root, nodeId));
+      const changed = commitCollapseMutation((root) => toggleCollapseNode(root, nodeId));
       if (!changed) return;
       const nextDoc = historyRef.current?.present;
       if (!nextDoc) return;
@@ -244,11 +258,12 @@ export function useNodeActions({
         }
       }
     },
-    [applySelectedId, commitRootMutation, focusNodeIdRef, historyRef, selectedIdRef],
+    [applySelectedId, commitCollapseMutation, focusNodeIdRef, historyRef, selectedIdRef],
   );
 
   const handleReparentNode = useCallback(
     (dragId: string, targetParentId: string) => {
+      if (isReadOnlyRef.current) return;
       const prevDoc = historyRef.current?.present;
       const dragLeafId = getInstanceLeafNodeId(dragId);
       const targetCanonicalId = prevDoc
@@ -277,7 +292,7 @@ export function useNodeActions({
         showToast('Cannot move branch — would create a circular link');
       }
     },
-    [applySelectedId, commitRootMutation, historyRef, showToast],
+    [applySelectedId, commitRootMutation, historyRef, isReadOnlyRef, showToast],
   );
 
   /** Returns the node to restructure, or null if it is the root of the visible branch. */
@@ -345,12 +360,12 @@ export function useNodeActions({
   );
 
   const handleExpandAll = useCallback(() => {
-    const changed = commitRootMutation((root) => setAllCollapsed(root, false));
+    const changed = commitCollapseMutation((root) => setAllCollapsed(root, false));
     if (changed) showToast('Expanded all branches');
-  }, [commitRootMutation, showToast]);
+  }, [commitCollapseMutation, showToast]);
 
   const handleCollapseAll = useCallback(() => {
-    const changed = commitRootMutation((root) => setAllCollapsed(root, true));
+    const changed = commitCollapseMutation((root) => setAllCollapsed(root, true));
     if (changed) {
       const nextDoc = historyRef.current?.present;
       if (nextDoc) {
@@ -359,7 +374,7 @@ export function useNodeActions({
       }
       showToast('Collapsed all branches');
     }
-  }, [applySelectedId, commitRootMutation, focusNodeIdRef, historyRef, showToast]);
+  }, [applySelectedId, commitCollapseMutation, focusNodeIdRef, historyRef, showToast]);
 
   const selectAndRevealNode = useCallback(
     (id: string) => {

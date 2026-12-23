@@ -1,7 +1,8 @@
 import { useCallback, useRef, useState } from 'react';
 import type { HistoryState } from '../state/history';
+import { isWriteBlocked } from '../state/schemaVersion';
 import { resolveCanonicalNodeId } from '../state/treeOps';
-import type { MindMap } from '../types/mindmap';
+import type { MindMap, VersionCheck } from '../types/mindmap';
 
 export interface EditingSession {
   id: string;
@@ -25,6 +26,7 @@ interface EditingRelationshipSession {
 export function useMapSession() {
   const [history, setHistory] = useState<HistoryState<MindMap> | null>(null);
   const [activeMapPath, setActiveMapPath] = useState<string | null>(null);
+  const [compatibility, setCompatibility] = useState<VersionCheck | null>(null);
 
   const [selectedId, setSelectedId] = useState<string>('root');
   const [selectedRelationshipId, setSelectedRelationshipId] = useState<string | null>(null);
@@ -38,6 +40,7 @@ export function useMapSession() {
   const [focusNodeId, setFocusNodeId] = useState<string | null>(null);
 
   const historyRef = useRef<HistoryState<MindMap> | null>(null);
+  const isReadOnlyRef = useRef<boolean>(false);
   const latestVaultIdRef = useRef<string>('');
   const latestMapPathRef = useRef<string | null>(null);
   const selectedIdRef = useRef<string>('root');
@@ -55,6 +58,12 @@ export function useMapSession() {
   const applyActiveMapPath = useCallback((nextPath: string | null) => {
     latestMapPathRef.current = nextPath;
     setActiveMapPath(nextPath);
+  }, []);
+
+  /** Records the version check of the open map. A map from a newer version is read-only. */
+  const applyCompatibility = useCallback((next: VersionCheck | null) => {
+    isReadOnlyRef.current = isWriteBlocked(next);
+    setCompatibility(next);
   }, []);
 
   const applySelectedRelationshipId = useCallback((id: string | null) => {
@@ -109,6 +118,8 @@ export function useMapSession() {
   return {
     history,
     activeMapPath,
+    compatibility,
+    isReadOnly: isWriteBlocked(compatibility),
     selectedId,
     selectedRelationshipId,
     editingId,
@@ -126,6 +137,7 @@ export function useMapSession() {
     connectingFromId,
     focusNodeId,
     historyRef,
+    isReadOnlyRef,
     latestVaultIdRef,
     latestMapPathRef,
     selectedIdRef,
@@ -136,6 +148,7 @@ export function useMapSession() {
     editingRelSessionRef,
     applyHistory,
     applyActiveMapPath,
+    applyCompatibility,
     applySelectedRelationshipId,
     applyConnectingFromId,
     applySelectedId,

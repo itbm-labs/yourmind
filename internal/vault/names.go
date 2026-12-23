@@ -124,7 +124,7 @@ func normaliseMapPath(rel string) (string, error) {
 		return "", errors.New("map path cannot be empty")
 	}
 	if !hasMapSuffix(norm) {
-		return "", errors.New("map path must end with " + model.MapFileSuffix)
+		return "", errors.New("map path must end with " + model.MapFileSuffix + " or " + model.LegacyMapFileSuffix)
 	}
 	return norm, nil
 }
@@ -226,21 +226,15 @@ func isWindowsReservedName(name string) bool {
 }
 
 func hasMapSuffix(name string) bool {
-	return strings.HasSuffix(strings.ToLower(name), model.MapFileSuffix)
+	return model.HasMapSuffix(name)
 }
 
 func stripMapSuffix(name string) string {
-	if hasMapSuffix(name) {
-		return name[:len(name)-len(model.MapFileSuffix)]
-	}
-	return name
+	return model.StripMapSuffix(name)
 }
 
 func stripAllMapSuffixes(name string) string {
-	for hasMapSuffix(name) {
-		name = name[:len(name)-len(model.MapFileSuffix)]
-	}
-	return name
+	return model.StripAllMapSuffixes(name)
 }
 
 func dirExists(p string) bool {

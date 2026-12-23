@@ -60,8 +60,9 @@ func (e notFoundError) Unwrap() error { return os.ErrNotExist }
 // It contains zero AI, cloud, or network logic: every operation reads and writes
 // plain files directly within registered local vault folders.
 type Service struct {
-	mu    sync.RWMutex
-	store *config.Store
+	mu           sync.RWMutex
+	store        *config.Store
+	appVersionFn func() string
 }
 
 // NewService constructs a vault service backed by the given local config store.
@@ -69,6 +70,21 @@ func NewService(store *config.Store) *Service {
 	return &Service{
 		store: store,
 	}
+}
+
+// SetAppVersionProvider overrides the version string stamped into saved mind maps
+// and used for version compatibility checks (primarily for tests).
+func (s *Service) SetAppVersionProvider(fn func() string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.appVersionFn = fn
+}
+
+func (s *Service) currentAppVersion() string {
+	if s.appVersionFn != nil {
+		return s.appVersionFn()
+	}
+	return version.Current()
 }
 
 // GetState returns registered vaults, active vault, last opened map, and preferences.
@@ -81,16 +97,35 @@ func (s *Service) GetState() model.AppState {
 	}
 	homeDir, _ := os.UserHomeDir()
 	return model.AppState{
-		Vaults:           vaults,
-		ActiveVaultID:    cfg.ActiveVaultID,
-		LastMapPath:      cfg.LastMapByVault[cfg.ActiveVaultID],
-		ColorMode:        cfg.ColorMode,
-		RuntimeMode:      "desktop",
-		HomeDir:          homeDir,
-		AppVersion:       version.Current(),
-		AutoCheckUpdates: cfg.AutoCheckUpdatesEnabled(),
-		SkippedVersion:   cfg.SkippedVersion,
+		Vaults:                  vaults,
+		ActiveVaultID:           cfg.ActiveVaultID,
+		LastMapPath:             cfg.LastMapByVault[cfg.ActiveVaultID],
+		ColorMode:               cfg.ColorMode,
+		RuntimeMode:             "desktop",
+		HomeDir:                 homeDir,
+		AppVersion:              s.currentAppVersion(),
+		AutoCheckUpdates:        cfg.AutoCheckUpdatesEnabled(),
+		SkippedVersion:          cfg.SkippedVersion,
+		DismissedObsidianVaults: cfg.DismissedObsidianVaults,
 	}
+}
+
+// DismissObsidianPrompt records a vault path so YourMind stops showing the inline
+// Obsidian plugin install/upgrade prompt banner for that vault.
+func (s *Service) DismissObsidianPrompt(rawVaultPath string) error {
+	clean := canonicaliseExistingDir(strings.TrimSpace(rawVaultPath))
+	if clean == "" {
+		return errors.New("vault path cannot be empty")
+	}
+	return s.store.Update(func(cfg *model.AppConfig) error {
+		for _, existing := range cfg.DismissedObsidianVaults {
+			if canonicaliseExistingDir(existing) == clean {
+				return nil
+			}
+		}
+		cfg.DismissedObsidianVaults = append(cfg.DismissedObsidianVaults, clean)
+		return nil
+	})
 }
 
 // SetColorMode saves the preferred theme mode ("light", "dark", or "system").

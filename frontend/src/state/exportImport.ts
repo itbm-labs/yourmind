@@ -3,6 +3,7 @@ import { computeLayout, unionBounds } from './layoutEngine';
 import { mapToMarkdown } from './markdownMap';
 import { stripAsciiControlChars } from './normaliseMap';
 import { computeRoutedRelationships, resolveRelationshipStyle } from './relationshipLayout';
+import { MAP_FILE_SUFFIX } from './schemaVersion';
 import { getContrastTextColor, getFontCssStack, sanitiseHexColor } from './themes';
 
 const MAX_PNG_DIMENSION = 16_384;
@@ -343,7 +344,7 @@ export function exportAsJson(map: MindMap): void {
   const blob = new Blob([JSON.stringify(map, null, 2) + '\n'], {
     type: 'application/json;charset=utf-8',
   });
-  triggerFileDownload(blob, `${safeFilename(map.title)}.ymind.json`);
+  triggerFileDownload(blob, `${safeFilename(map.title)}${MAP_FILE_SUFFIX}`);
 }
 
 function safeFilename(title: unknown): string {

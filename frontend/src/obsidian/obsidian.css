@@ -1,0 +1,81 @@
+/* Obsidian leaf container reset so YourMind fills the entire tab without extra padding */
+.workspace-leaf-content[data-type='yourmind-view'] .view-content {
+  padding: 0 !important;
+  margin: 0 !important;
+  overflow: hidden !important;
+}
+
+.workspace-leaf-content[data-type='yourmind-view'] .yourmind-mount {
+  height: 100%;
+}
+
+/* Keep the bottom controls clear of Obsidian's status bar, which floats over the tab. */
+.yourmind-root.yourmind-obsidian .bottom-bar {
+  bottom: 40px;
+}
+
+/* A split pane is often too narrow for the overview and the bottom bar side by side. */
+.yourmind-root.yourmind-obsidian .minimap-card {
+  bottom: 92px;
+}
+
+/* Show icons without text in a narrow pane. The width of the window says nothing about the pane. */
+.yourmind-root.yourmind-obsidian .topbar {
+  container: topbar / inline-size;
+}
+
+.yourmind-root.yourmind-obsidian .bottom-bar:has(#btn-add-child) {
+  container: bottom-bar / inline-size;
+  justify-content: center;
+  width: min(436px, 100% - 16px);
+}
+
+@container bottom-bar (max-width: 410px) {
+  .yourmind-root.yourmind-obsidian .bottom-bar .icon-btn > span {
+    display: none;
+  }
+}
+
+@container topbar (max-width: 640px) {
+  .yourmind-root.yourmind-obsidian .topbar .icon-btn > span:not([class]),
+  .yourmind-root.yourmind-obsidian .topbar .topbar-divider,
+  .yourmind-root.yourmind-obsidian .topbar .save-status:not(.error) > span,
+  .yourmind-root.yourmind-obsidian .topbar .folder-crumb,
+  .yourmind-root.yourmind-obsidian .topbar .crumb-sep {
+    display: none;
+  }
+}
+
+/* The tab already shows the title, and the ? key still opens the shortcuts. */
+@container topbar (max-width: 460px) {
+  .yourmind-root.yourmind-obsidian .topbar .topbar-left,
+  .yourmind-root.yourmind-obsidian .topbar #btn-shortcuts {
+    display: none;
+  }
+}
+
+/*
+ * Undo Obsidian's global button and input styles. The selectors must stay less specific than
+ * `.yourmind-root .some-class`, so that every YourMind component keeps its own style.
+ */
+.yourmind-root button {
+  height: auto;
+  margin: 0;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background-color: transparent;
+  box-shadow: none;
+  color: inherit;
+  font-size: inherit;
+  font-weight: inherit;
+  line-height: inherit;
+  letter-spacing: inherit;
+}
+
+.yourmind-root button:hover,
+.yourmind-root.yourmind-obsidian input:not([type='checkbox']):not([type='color']):not([type='file']),
+.yourmind-root.yourmind-obsidian textarea,
+.yourmind-root.yourmind-obsidian select {
+  box-shadow: none;
+}

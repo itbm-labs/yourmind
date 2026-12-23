@@ -40,6 +40,7 @@ export function useInlineEditing({
     setEditingRelationshipDraft,
     setEditingRelationshipSelectAll,
     historyRef,
+    isReadOnlyRef,
     focusNodeIdRef,
     editingSessionRef,
     editingRelSessionRef,
@@ -267,7 +268,7 @@ export function useInlineEditing({
 
   const handleStartEdit = useCallback(
     (id: string, initialText?: string) => {
-      if (editingSessionRef.current?.id === id) return;
+      if (isReadOnlyRef.current || editingSessionRef.current?.id === id) return;
       if (editingSessionRef.current) commitActiveEditSync();
       const currentDoc = historyRef.current?.present;
       if (!currentDoc) return;
@@ -292,6 +293,7 @@ export function useInlineEditing({
       commitActiveEditSync,
       editingSessionRef,
       historyRef,
+      isReadOnlyRef,
       setEditingDraft,
       setEditingId,
       setEditingSelectAll,
@@ -300,7 +302,7 @@ export function useInlineEditing({
 
   const handleStartEditRelationship = useCallback(
     (relId: string, initialText?: string) => {
-      if (editingRelSessionRef.current?.id === relId) return;
+      if (isReadOnlyRef.current || editingRelSessionRef.current?.id === relId) return;
       if (editingSessionRef.current || editingRelSessionRef.current) {
         commitActiveEditSync();
       }
@@ -323,6 +325,7 @@ export function useInlineEditing({
       editingRelSessionRef,
       editingSessionRef,
       historyRef,
+      isReadOnlyRef,
       setEditingRelationshipDraft,
       setEditingRelationshipId,
       setEditingRelationshipSelectAll,

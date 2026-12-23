@@ -65,6 +65,7 @@ interface NodeDetailsDrawerProps {
   positioned: PositionedNode | null;
   focusRequest: { section: NodeDetailSection; seq: number } | null;
   isDesktopRuntime: boolean;
+  readOnly?: boolean;
   onUpdateNode: (canonicalNodeId: string, patch: Partial<MindNode>) => void;
   onAddAttachments: (canonicalNodeId: string, added: NodeAttachment[]) => void;
   onOpenExternalUrl: (url: string) => void;
@@ -171,6 +172,7 @@ export const NodeDetailsDrawer = forwardRef<NodeDetailsDrawerHandle, NodeDetails
       positioned,
       focusRequest,
       isDesktopRuntime,
+      readOnly = false,
       onUpdateNode,
       onAddAttachments,
       onOpenExternalUrl,
@@ -194,7 +196,7 @@ export const NodeDetailsDrawer = forwardRef<NodeDetailsDrawerHandle, NodeDetails
     const [draftNodeId, setDraftNodeId] = useState<string>(canonicalId);
     const [noteDraft, setNoteDraft] = useState<string>(savedNote);
     const [noteMode, setNoteMode] = useState<'write' | 'preview'>(
-      savedNote.trim().length > 0 ? 'preview' : 'write',
+      readOnly || savedNote.trim().length > 0 ? 'preview' : 'write',
     );
     const draftRef = useRef<{ nodeId: string; text: string; dirty: boolean }>({
       nodeId: canonicalId,
@@ -234,7 +236,9 @@ export const NodeDetailsDrawer = forwardRef<NodeDetailsDrawerHandle, NodeDetails
     // Adjust drawer sub-mode during render when a new explicit section focus request arrives.
     if (focusRequest && focusRequest.seq !== handledFocusSeq) {
       setHandledFocusSeq(focusRequest.seq);
-      if (focusRequest.section === 'note') {
+      if (readOnly) {
+        setNoteMode('preview');
+      } else if (focusRequest.section === 'note') {
         const effectiveNote = draftNodeId === canonicalId ? noteDraft : savedNote;
         setNoteMode(effectiveNote.trim().length === 0 ? 'write' : 'preview');
       } else if (focusRequest.section === 'links' && links.length === 0) {
@@ -591,6 +595,7 @@ export const NodeDetailsDrawer = forwardRef<NodeDetailsDrawerHandle, NodeDetails
     };
 
     const handleDrawerPaste = (e: React.ClipboardEvent<HTMLElement>) => {
+      if (readOnly) return;
       const items = e.clipboardData?.items;
       if (!items) return;
       const imageFiles: File[] = [];
@@ -649,17 +654,19 @@ export const NodeDetailsDrawer = forwardRef<NodeDetailsDrawerHandle, NodeDetails
             </div>
 
             <div className="details-header-actions">
-              <button
-                type="button"
-                className="icon-btn"
-                title="Switch to style & map inspector (Ctrl+I)"
-                onClick={() => {
-                  flushPendingNote();
-                  onSwitchToInspector();
-                }}
-              >
-                <SlidersHorizontal size={15} />
-              </button>
+              {!readOnly && (
+                <button
+                  type="button"
+                  className="icon-btn"
+                  title="Switch to style & map inspector (Ctrl+I)"
+                  onClick={() => {
+                    flushPendingNote();
+                    onSwitchToInspector();
+                  }}
+                >
+                  <SlidersHorizontal size={15} />
+                </button>
+              )}
               <button
                 type="button"
                 id="btn-close-details"
@@ -684,32 +691,34 @@ export const NodeDetailsDrawer = forwardRef<NodeDetailsDrawerHandle, NodeDetails
                   <span className="section-label">Notes</span>
                   <span className="details-md-tag">Markdown</span>
                 </div>
-                <div className="details-mode-tabs">
-                  <button
-                    type="button"
-                    id="btn-note-write"
-                    className={`details-mode-btn ${noteMode === 'write' ? 'active' : ''}`}
-                    onClick={startWriting}
-                  >
-                    <Pencil size={11.5} />
-                    <span>Edit</span>
-                  </button>
-                  <button
-                    type="button"
-                    id="btn-note-preview"
-                    className={`details-mode-btn ${noteMode === 'preview' ? 'active' : ''}`}
-                    onClick={() => {
-                      flushPendingNote();
-                      setNoteMode('preview');
-                    }}
-                  >
-                    <Eye size={11.5} />
-                    <span>Preview</span>
-                  </button>
-                </div>
+                {!readOnly && (
+                  <div className="details-mode-tabs">
+                    <button
+                      type="button"
+                      id="btn-note-write"
+                      className={`details-mode-btn ${noteMode === 'write' ? 'active' : ''}`}
+                      onClick={startWriting}
+                    >
+                      <Pencil size={11.5} />
+                      <span>Edit</span>
+                    </button>
+                    <button
+                      type="button"
+                      id="btn-note-preview"
+                      className={`details-mode-btn ${noteMode === 'preview' ? 'active' : ''}`}
+                      onClick={() => {
+                        flushPendingNote();
+                        setNoteMode('preview');
+                      }}
+                    >
+                      <Eye size={11.5} />
+                      <span>Preview</span>
+                    </button>
+                  </div>
+                )}
               </div>
 
-              {noteMode === 'write' ? (
+              {!readOnly && noteMode === 'write' ? (
                 <div className="md-editor-shell">
                   <div className="md-toolbar" role="toolbar" aria-label="Markdown formatting">
                     <button
@@ -825,15 +834,17 @@ export const NodeDetailsDrawer = forwardRef<NodeDetailsDrawerHandle, NodeDetails
               ) : noteDraft.trim().length > 0 ? (
                 <div
                   className="md-preview-card"
-                  title="Double-click to edit Markdown"
-                  onDoubleClick={startWriting}
+                  title={readOnly ? undefined : 'Double-click to edit Markdown'}
+                  onDoubleClick={readOnly ? undefined : startWriting}
                 >
                   <MarkdownView
                     content={noteDraft}
                     onOpenUrl={onOpenExternalUrl}
-                    onToggleTask={handleToggleTaskInPreview}
+                    onToggleTask={readOnly ? undefined : handleToggleTaskInPreview}
                   />
                 </div>
+              ) : readOnly ? (
+                <p className="details-empty-hint">No notes on this node.</p>
               ) : (
                 <button
                   type="button"
@@ -854,7 +865,7 @@ export const NodeDetailsDrawer = forwardRef<NodeDetailsDrawerHandle, NodeDetails
                   <span className="section-label">Links</span>
                   {links.length > 0 && <span className="details-count-pill">{links.length}</span>}
                 </div>
-                {!linkFormOpen && (
+                {!readOnly && !linkFormOpen && (
                   <button
                     type="button"
                     id="btn-add-node-link"
@@ -867,7 +878,7 @@ export const NodeDetailsDrawer = forwardRef<NodeDetailsDrawerHandle, NodeDetails
                 )}
               </div>
 
-              {linkFormOpen && (
+              {!readOnly && linkFormOpen && (
                 <form className="link-form-card" onSubmit={handleSubmitLink}>
                   <input
                     ref={linkUrlInputRef}
@@ -952,22 +963,26 @@ export const NodeDetailsDrawer = forwardRef<NodeDetailsDrawerHandle, NodeDetails
                           >
                             {copiedLinkId === link.id ? <Check size={12.5} /> : <Copy size={12.5} />}
                           </button>
-                          <button
-                            type="button"
-                            className="tree-mini-btn"
-                            title="Edit link"
-                            onClick={() => openLinkForm(link)}
-                          >
-                            <Pencil size={12.5} />
-                          </button>
-                          <button
-                            type="button"
-                            className="tree-mini-btn danger"
-                            title="Remove link"
-                            onClick={() => handleDeleteLink(link.id)}
-                          >
-                            <Trash2 size={12.5} />
-                          </button>
+                          {!readOnly && (
+                            <>
+                              <button
+                                type="button"
+                                className="tree-mini-btn"
+                                title="Edit link"
+                                onClick={() => openLinkForm(link)}
+                              >
+                                <Pencil size={12.5} />
+                              </button>
+                              <button
+                                type="button"
+                                className="tree-mini-btn danger"
+                                title="Remove link"
+                                onClick={() => handleDeleteLink(link.id)}
+                              >
+                                <Trash2 size={12.5} />
+                              </button>
+                            </>
+                          )}
                         </div>
                       </div>
                     );
@@ -983,9 +998,10 @@ export const NodeDetailsDrawer = forwardRef<NodeDetailsDrawerHandle, NodeDetails
             {/* Section 3: Local Vault Attachments */}
             <section
               ref={attachmentsSectionRef}
-              className={`details-section attachments-drop-area ${isDragOver ? 'drag-over' : ''}`}
+              className={`details-section attachments-drop-area ${!readOnly && isDragOver ? 'drag-over' : ''}`}
               aria-label="File attachments"
               onDragOver={(e) => {
+                if (readOnly) return;
                 if (Array.from(e.dataTransfer.types).includes('Files')) {
                   e.preventDefault();
                   e.stopPropagation();
@@ -1001,6 +1017,7 @@ export const NodeDetailsDrawer = forwardRef<NodeDetailsDrawerHandle, NodeDetails
                 e.preventDefault();
                 e.stopPropagation();
                 setIsDragOver(false);
+                if (readOnly) return;
                 if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
                   void handleUploadBrowserFiles(e.dataTransfer.files);
                 }
@@ -1014,32 +1031,36 @@ export const NodeDetailsDrawer = forwardRef<NodeDetailsDrawerHandle, NodeDetails
                     <span className="details-count-pill">{attachments.length}</span>
                   )}
                 </div>
-                <button
-                  type="button"
-                  id="btn-attach-files"
-                  className="details-action-btn"
-                  disabled={uploadingAttachments}
-                  onClick={() => void handleClickAttach()}
-                >
-                  {uploadingAttachments ? (
-                    <Loader2 size={12.5} style={{ animation: 'spin 1s linear infinite' }} />
-                  ) : (
-                    <Upload size={12.5} />
-                  )}
-                  <span>{uploadingAttachments ? 'Copying…' : 'Attach…'}</span>
-                </button>
-                <input
-                  ref={fallbackFileInputRef}
-                  type="file"
-                  multiple
-                  style={{ display: 'none' }}
-                  onChange={(e) => {
-                    if (e.target.files && e.target.files.length > 0) {
-                      void handleUploadBrowserFiles(e.target.files);
-                      e.target.value = '';
-                    }
-                  }}
-                />
+                {!readOnly && (
+                  <>
+                    <button
+                      type="button"
+                      id="btn-attach-files"
+                      className="details-action-btn"
+                      disabled={uploadingAttachments}
+                      onClick={() => void handleClickAttach()}
+                    >
+                      {uploadingAttachments ? (
+                        <Loader2 size={12.5} style={{ animation: 'spin 1s linear infinite' }} />
+                      ) : (
+                        <Upload size={12.5} />
+                      )}
+                      <span>{uploadingAttachments ? 'Copying…' : 'Attach…'}</span>
+                    </button>
+                    <input
+                      ref={fallbackFileInputRef}
+                      type="file"
+                      multiple
+                      style={{ display: 'none' }}
+                      onChange={(e) => {
+                        if (e.target.files && e.target.files.length > 0) {
+                          void handleUploadBrowserFiles(e.target.files);
+                          e.target.value = '';
+                        }
+                      }}
+                    />
+                  </>
+                )}
               </div>
 
               {attachments.length > 0 ? (
@@ -1123,20 +1144,24 @@ export const NodeDetailsDrawer = forwardRef<NodeDetailsDrawerHandle, NodeDetails
                                 </button>
                               </>
                             )}
-                            <button
-                              type="button"
-                              className="tree-mini-btn danger"
-                              title={isImg ? 'Remove image from node' : 'Remove attachment from node'}
-                              onClick={() => handleRemoveAttachment(att.id)}
-                            >
-                              <Trash2 size={12.5} />
-                            </button>
+                            {!readOnly && (
+                              <button
+                                type="button"
+                                className="tree-mini-btn danger"
+                                title={isImg ? 'Remove image from node' : 'Remove attachment from node'}
+                                onClick={() => handleRemoveAttachment(att.id)}
+                              >
+                                <Trash2 size={12.5} />
+                              </button>
+                            )}
                           </div>
                         </div>
                       </div>
                     );
                   })}
                 </div>
+              ) : readOnly ? (
+                <p className="details-empty-hint">No files attached to this node.</p>
               ) : (
                 <button
                   type="button"

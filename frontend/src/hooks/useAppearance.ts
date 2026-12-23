@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { backend } from '../api/backend';
 import type { ColorMode } from '../types/mindmap';
-import type { VaultFiles } from './useVaultFiles';
+import type { AppStateStore } from './useAppState';
 
 function resolveIsDark(mode: ColorMode, systemDark: boolean): boolean {
   if (mode === 'dark') return true;
@@ -10,8 +10,8 @@ function resolveIsDark(mode: ColorMode, systemDark: boolean): boolean {
 }
 
 /** Light, dark, or system colour mode. */
-export function useAppearance(files: VaultFiles) {
-  const { appState, setAppState } = files;
+export function useAppearance(store: AppStateStore) {
+  const { appState, setAppState } = store;
 
   const [systemDark, setSystemDark] = useState(
     () => window.matchMedia('(prefers-color-scheme: dark)').matches,

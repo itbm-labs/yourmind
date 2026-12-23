@@ -10,9 +10,13 @@ export type {
     NodeAttachment,
     NodeLink,
     NodeRelationship,
+    ObsidianStatus,
+    ObsidianVaultInfo,
     OpenMapResponse,
     ReleaseNote,
     TreeEntry,
     UpdateStatus,
-    VaultInfo
+    VaultInfo,
+    VaultMigrationResult,
+    VersionCheck
 } from "./models.js";

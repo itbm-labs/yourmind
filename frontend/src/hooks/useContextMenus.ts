@@ -22,18 +22,35 @@ export function useContextMenus({
   editing,
   nodes,
   view,
+  rootRef,
 }: {
   session: MapSession;
   panels: Panels;
   editing: InlineEditing;
   nodes: NodeActions;
   view: MapView;
+  rootRef: React.RefObject<HTMLElement | null>;
 }) {
-  const { historyRef, focusNodeIdRef, applySelectedRelationshipId, applySelectedId } = session;
+  const {
+    historyRef,
+    isReadOnlyRef,
+    focusNodeIdRef,
+    applySelectedRelationshipId,
+    applySelectedId,
+  } = session;
   const { setContextMenu } = panels;
   const { commitActiveEditSync } = editing;
   const { selectAndRevealNode } = nodes;
   const { layoutResult } = view;
+
+  /** Pointer position relative to the editor, which can be one pane of a larger window. */
+  const menuPosition = useCallback(
+    (e: React.MouseEvent) => {
+      const rect = rootRef.current?.getBoundingClientRect();
+      return { x: e.clientX - (rect?.left ?? 0), y: e.clientY - (rect?.top ?? 0) };
+    },
+    [rootRef],
+  );
 
   const openPositionedNodeMenu = useCallback((e: React.MouseEvent, node: PositionedNode) => {
     const doc = historyRef.current?.present;
@@ -42,8 +59,7 @@ export function useContextMenus({
     const isMapRoot = node.realNodeId === doc.root.id;
     setContextMenu({
       kind: 'node',
-      x: e.clientX,
-      y: e.clientY,
+      ...menuPosition(e),
       instanceId: node.id,
       isRootBoundary: node.id === effRoot.id || isMapRoot,
       isMapRoot,
@@ -54,19 +70,21 @@ export function useContextMenus({
       linkRole: node.linkRole,
       linkCount: node.linkCount,
     });
-  }, [focusNodeIdRef, historyRef, setContextMenu]);
+  }, [focusNodeIdRef, historyRef, menuPosition, setContextMenu]);
 
   const handleOpenNodeContextMenu = useCallback(
     (e: React.MouseEvent, node: PositionedNode) => {
+      if (isReadOnlyRef.current) return;
       commitActiveEditSync();
       applySelectedId(node.id);
       openPositionedNodeMenu(e, node);
     },
-    [applySelectedId, commitActiveEditSync, openPositionedNodeMenu],
+    [applySelectedId, commitActiveEditSync, isReadOnlyRef, openPositionedNodeMenu],
   );
 
   const handleOpenOutlineNodeContextMenu = useCallback(
     (e: React.MouseEvent, instanceId: string) => {
+      if (isReadOnlyRef.current) return;
       commitActiveEditSync();
       selectAndRevealNode(instanceId);
       const pos = layoutResult?.nodeMap.get(instanceId);
@@ -91,8 +109,7 @@ export function useContextMenus({
 
       setContextMenu({
         kind: 'node',
-        x: e.clientX,
-        y: e.clientY,
+        ...menuPosition(e),
         instanceId,
         isRootBoundary: instanceId === effRoot.id || leafId === doc.root.id,
         isMapRoot: leafId === doc.root.id,
@@ -108,7 +125,9 @@ export function useContextMenus({
       commitActiveEditSync,
       focusNodeIdRef,
       historyRef,
+      isReadOnlyRef,
       layoutResult,
+      menuPosition,
       openPositionedNodeMenu,
       selectAndRevealNode,
       setContextMenu,
@@ -117,6 +136,7 @@ export function useContextMenus({
 
   const handleOpenRelationshipContextMenu = useCallback(
     (e: React.MouseEvent, relId: string) => {
+      if (isReadOnlyRef.current) return;
       commitActiveEditSync();
       applySelectedRelationshipId(relId);
       const doc = historyRef.current?.present;
@@ -127,8 +147,7 @@ export function useContextMenus({
       const toNode = findNode(doc.root, rel.toId);
       setContextMenu({
         kind: 'relationship',
-        x: e.clientX,
-        y: e.clientY,
+        ...menuPosition(e),
         relId: rel.id,
         fromId: rel.fromId,
         toId: rel.toId,
@@ -139,19 +158,26 @@ export function useContextMenus({
         hasCurveOffset: Boolean(rel.curveOffset && rel.curveOffset !== 0),
       });
     },
-    [applySelectedRelationshipId, commitActiveEditSync, historyRef, setContextMenu],
+    [
+      applySelectedRelationshipId,
+      commitActiveEditSync,
+      historyRef,
+      isReadOnlyRef,
+      menuPosition,
+      setContextMenu,
+    ],
   );
 
   const handleOpenCanvasContextMenu = useCallback(
     (e: React.MouseEvent) => {
+      if (isReadOnlyRef.current) return;
       commitActiveEditSync();
       setContextMenu({
         kind: 'canvas',
-        x: e.clientX,
-        y: e.clientY,
+        ...menuPosition(e),
       });
     },
-    [commitActiveEditSync, setContextMenu],
+    [commitActiveEditSync, isReadOnlyRef, menuPosition, setContextMenu],
   );
 
   return {

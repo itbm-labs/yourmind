@@ -15,7 +15,7 @@ import (
 	"github.com/itbm-labs/yourmind/internal/model"
 )
 
-// ListTree scans the vault recursively and returns all folders and .ymind.json maps.
+// ListTree scans the vault recursively and returns all folders and .ymind and legacy .ymind.json maps.
 func (s *Service) ListTree(vaultID string) ([]model.TreeEntry, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -167,7 +167,7 @@ func (s *Service) CreateFolder(vaultID, parentRel, folderName string) (string, e
 }
 
 // RenameEntry renames a folder or mind map file within its current parent folder.
-// For map files, the .ymind.json suffix is automatically preserved and the internal Title updated.
+// For map files, the .ymind (or legacy .ymind.json) suffix is preserved and the internal Title updated.
 func (s *Service) RenameEntry(vaultID, relPath, newName string) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -210,10 +210,10 @@ func (s *Service) RenameEntry(vaultID, relPath, newName string) (string, error) 
 		if displayName, err = sanitiseMapStem(newName); err != nil {
 			return "", err
 		}
-		// Keep the case of a suffix that the user typed, for example ".YMIND.JSON".
-		suffix := model.MapFileSuffix
-		if trimmed := strings.TrimSpace(newName); hasMapSuffix(trimmed) {
-			suffix = trimmed[len(trimmed)-len(model.MapFileSuffix):]
+		// Keep a suffix that the user typed. Otherwise keep the one that the file already has.
+		suffix := model.MapSuffixOf(strings.TrimSpace(newName))
+		if suffix == "" {
+			suffix = model.MapSuffixOf(normOld)
 		}
 		targetName = displayName + suffix
 	}
@@ -243,15 +243,25 @@ func (s *Service) RenameEntry(vaultID, relPath, newName string) (string, error) 
 		return "", fmt.Errorf("rename entry: %w", err)
 	}
 
-	// Keep the embedded map title in sync when renaming a map file.
+	// Keep the embedded map title in sync when renaming a compatible map file.
 	if !oldInfo.IsDir() && hasMapSuffix(normNew) {
 		if raw, rerr := readFileLimited(r, normNew, maxMapFileBytes); rerr == nil {
 			var doc model.MindMap
 			if json.Unmarshal(raw, &doc) == nil {
-				doc.Title = stripMapSuffix(targetName)
-				doc.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
-				if normalised, nerr := normaliseMindMap(doc, doc.Title, false); nerr == nil {
-					_ = writeMapAtomicInRoot(r, normNew, normalised)
+				appVer := s.currentAppVersion()
+				compat := CheckMapCompatibility(doc.Version, doc.AppVersion, doc.MinAppVersion, appVer)
+				if !IsWriteBlocked(compat) {
+					doc.Title = stripMapSuffix(targetName)
+					doc.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+					if doc.Version < model.CurrentSchemaVersion {
+						doc, _ = MigrateMindMap(doc)
+					}
+					if appVer != "" {
+						doc.AppVersion = appVer
+					}
+					if normalised, nerr := normaliseMindMap(doc, doc.Title, false); nerr == nil {
+						_ = writeMapAtomicInRoot(r, normNew, normalised)
+					}
 				}
 			}
 		}

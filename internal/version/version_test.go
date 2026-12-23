@@ -57,3 +57,27 @@ func TestIsDev(t *testing.T) {
 		}
 	}
 }
+
+func TestCompareSemver(t *testing.T) {
+	cases := []struct {
+		a, b string
+		want int
+	}{
+		{"0.2.0", "0.2.0", 0},
+		{"v0.2.0", "0.2.0", 0},
+		{"0.3.0", "0.2.9", 1},
+		{"0.2.9", "0.3.0", -1},
+		{"1.0.0", "1.0.0-beta.1", 1},
+		{"1.0.0-beta.1", "1.0.0-beta.2", -1},
+		{"1.0.0-beta.10", "1.0.0-beta.2", 1},
+		{"0.3.0+build.5", "0.3.0", 0},
+	}
+	for _, tc := range cases {
+		if got := CompareSemver(tc.a, tc.b); got != tc.want {
+			t.Errorf("CompareSemver(%q, %q) = %d, want %d", tc.a, tc.b, got, tc.want)
+		}
+	}
+	if !IsValidSemver("v1.2.3-rc.1") || IsValidSemver("not-a-version") {
+		t.Fatalf("unexpected IsValidSemver behaviour")
+	}
+}

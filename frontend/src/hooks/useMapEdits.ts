@@ -23,6 +23,7 @@ export function useMapEdits({
 }) {
   const {
     historyRef,
+    isReadOnlyRef,
     selectedIdRef,
     selectedRelationshipIdRef,
     connectingFromIdRef,
@@ -40,6 +41,7 @@ export function useMapEdits({
 
   const commitMapMutation = useCallback(
     (mutator: (prev: MindMap) => MindMap): boolean => {
+      if (isReadOnlyRef.current) return false;
       if (editingSessionRef.current || editingRelSessionRef.current) {
         commitActiveEditSync();
       }
@@ -50,7 +52,14 @@ export function useMapEdits({
       commitDocument(prev, next);
       return true;
     },
-    [commitActiveEditSync, commitDocument, editingRelSessionRef, editingSessionRef, historyRef],
+    [
+      commitActiveEditSync,
+      commitDocument,
+      editingRelSessionRef,
+      editingSessionRef,
+      historyRef,
+      isReadOnlyRef,
+    ],
   );
 
   const commitRootMutation = useCallback(
@@ -60,6 +69,20 @@ export function useMapEdits({
         return root === doc.root ? doc : { ...doc, root };
       }),
     [commitMapMutation],
+  );
+
+  /** Expands or collapses branches. In a read-only map this changes the view, not the file. */
+  const commitCollapseMutation = useCallback(
+    (mutator: (root: MindNode) => MindNode): boolean => {
+      if (!isReadOnlyRef.current) return commitRootMutation(mutator);
+      const hist = historyRef.current;
+      if (!hist) return false;
+      const root = mutator(hist.present.root);
+      if (root === hist.present.root) return false;
+      applyHistory({ ...hist, present: { ...hist.present, root } });
+      return true;
+    },
+    [applyHistory, commitRootMutation, historyRef, isReadOnlyRef],
   );
 
   const commitRelationshipMutation = useCallback(
@@ -143,6 +166,7 @@ export function useMapEdits({
 
   return {
     commitRootMutation,
+    commitCollapseMutation,
     commitRelationshipMutation,
     handleUndo,
     handleRedo,

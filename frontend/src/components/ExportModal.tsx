@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Code2, FileJson, FileText, Image as ImageIcon, X } from 'lucide-react';
 import { errorMessage } from '../state/errors';
+import { MAP_FILE_SUFFIX } from '../state/schemaVersion';
 import type { MindMap } from '../types/mindmap';
 import {
   exportAsJson,
@@ -50,7 +51,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   const handleSvg = () =>
     runExport(`${map.title}.svg`, () => exportAsSvg(map, { dark: darkBg, transparent }));
   const handleMarkdown = () => runExport(`${map.title}.md`, () => exportAsMarkdown(map));
-  const handleJson = () => runExport(`${map.title}.ymind.json`, () => exportAsJson(map));
+  const handleJson = () => runExport(`${map.title}${MAP_FILE_SUFFIX}`, () => exportAsJson(map));
 
   return (
     <div
@@ -174,10 +175,10 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             >
               <span className="export-option-title">
                 <FileJson size={16} style={{ color: 'var(--accent-text)' }} />
-                <span>YourMind JSON</span>
+                <span>YourMind (.ymind)</span>
               </span>
               <span className="export-option-desc">
-                Full lossless .ymind.json backup file.
+                Full lossless .ymind backup file.
               </span>
             </button>
           </div>

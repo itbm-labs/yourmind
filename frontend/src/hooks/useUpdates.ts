@@ -3,30 +3,28 @@ import { backend } from '../api/backend';
 import { errorMessage } from '../state/errors';
 import type { UpdateStatus } from '../types/mindmap';
 import type { Toasts } from './useToast';
-import type { Panels } from './usePanels';
-import type { SavePipeline } from './useSavePipeline';
-import type { InlineEditing } from './useInlineEditing';
-import type { VaultFiles } from './useVaultFiles';
+import type { AppStateStore } from './useAppState';
+import type { MindMapEditor } from './useMindMapEditor';
+import type { WindowPanels } from './useWindowPanels';
 
 /** Self-update status, and the actions of the update dialog. */
 export function useUpdates({
   toasts,
-  panels,
-  saves,
-  editing,
-  files,
+  store,
+  windowPanels,
+  editor,
 }: {
   toasts: Toasts;
-  panels: Panels;
-  saves: SavePipeline;
-  editing: InlineEditing;
-  files: VaultFiles;
+  store: AppStateStore;
+  windowPanels: WindowPanels;
+  editor: MindMapEditor;
 }) {
   const { showToast, showError } = toasts;
-  const { setUpdateModalOpen, setContextMenu } = panels;
-  const { flushSave } = saves;
-  const { commitActiveEditSync } = editing;
-  const { setAppState } = files;
+  const { setAppState } = store;
+  const { setUpdateModalOpen } = windowPanels;
+  const { flushSave } = editor.saves;
+  const { commitActiveEditSync } = editor.editing;
+  const { prepareToOpen } = editor.panelActions;
 
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus>({
     state: 'idle',
@@ -54,13 +52,12 @@ export function useUpdates({
   }, [applyUpdateStatus]);
 
   const handleOpenUpdates = useCallback(() => {
-    commitActiveEditSync();
-    setContextMenu(null);
+    prepareToOpen();
     setUpdateModalOpen(true);
     if (updateStatusRef.current.state === 'idle') {
       void handleCheckForUpdates();
     }
-  }, [commitActiveEditSync, handleCheckForUpdates, setContextMenu, setUpdateModalOpen]);
+  }, [handleCheckForUpdates, prepareToOpen, setUpdateModalOpen]);
 
   // Follow download progress, and the "Check for Updates…" item in the macOS app menu.
   const onOpenUpdates = useEffectEvent(handleOpenUpdates);
