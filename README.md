@@ -24,7 +24,7 @@ Built as a native desktop application with a **Go** vault backend, **Wails v3** 
 
 - **Obsidian-style local vaults**: Register any local folder(s) on disk as vaults using the native OS folder chooser and switch between them at any time. Removing a vault never deletes your files.
 - **Portable Obsidian plugin (single codebase)**: Built from the same editor codebase and embedded directly inside YourMind. Discover local Obsidian vaults automatically and copy portable plugin files (`main.js`, `manifest.json`, `styles.css`) into any vault's `.obsidian/plugins/yourmind/` folder with one-click **Install**, **Upgrade**, **Upgrade All**, and **Migrate** controls.
-- **Folder-based `.ymind` saving & version safety**: Organise mind maps in nested folders inside your vault. Every map saves atomically as a human-readable, Git-friendly `.ymind` JSON file stamped with schema (`version: 2`) and `appVersion` metadata. Legacy `.ymind.json` maps remain readable and can be migrated in bulk, older schemas auto-migrate on load, and maps saved by a newer YourMind release are protected from accidental downgrade (with safe read-only preview when readable).
+- **Folder-based `.ymind` saving & version safety**: Organise mind maps in nested folders inside your vault. Every map saves atomically as a human-readable, Git-friendly `.ymind` JSON file stamped with schema (`version: 2`) and `appVersion` metadata. Legacy `.ymind.json` maps remain readable and can be migrated in bulk, older schemas auto-migrate on load, and maps saved by a newer YourMind release are protected from accidental downgrade (with safe read-only preview when readable). Supports drag-and-drop moves, inline renaming, duplicating, and importing `.ymind`, `.ymind.json`, or Markdown (`.md`) files. Notes, links, and connections between uniquely named nodes survive a Markdown export and re-import.
 - **Keyboard-first `Tab` & `Return` flow**:
   - `Tab` — add a child node (and chain children whilst typing)
   - `Return` — add a sibling node below (and chain siblings whilst typing; press `Return` on an empty new node to cancel)
@@ -76,12 +76,24 @@ The [Build & Release macOS DMG](.github/workflows/macos-dmg.yml) workflow runs G
 make test
 ```
 
+### Add or update a dependency
+
+**YourMind ▸ Acknowledgements** on macOS, and **Acknowledgements** in the command palette on every platform, list the open source software that YourMind includes, with each one's licence. The Go tests fail if the list is out of date.
+
+After you change a Go module, the Go toolchain, or an npm package:
+
+1. Check the dependency's licence. Look for code that the dependency took from other projects.
+2. If the dependency is new, add it to `components` in `build/acknowledgements/components.go`. If you removed one, delete its entry.
+3. Run `make acknowledgements`, then commit `frontend/acknowledgements.html`.
+
 ## Architecture
 
 - `internal/model` — `.ymind` (and legacy `.ymind.json`) document schema v2, version compatibility metadata, vault metadata, Obsidian vault status, and folder tree types
 - `internal/config` — atomic local config persistence (`os.UserConfigDir()/yourmind/config.json`)
 - `internal/vault` — pure-Go local vault and folder-based filesystem service (atomic temp-file writes, schema migration, newer-version write guards, path-traversal and symlink guards)
 - `internal/obsidian` — Obsidian vault discovery (`obsidian.json` + `.obsidian/`), embedded plugin assets (`//go:embed`), and atomic portable plugin installer/upgrader
+- `internal/update` & `internal/version` — update checks against GitHub Releases, release notes, and the running version
 - `app.go` & `main.go` — Wails v3 desktop application, bound service, and native OS directory chooser
+- `build/acknowledgements` — generator for the Acknowledgements window's page, from the licences of every Go module and npm package that ships
 - `Taskfile.yml` & `build/` — Wails v3 cross-platform build configuration, icons, and platform packaging tasks
 - `frontend/` — shared React + TypeScript + container-scoped Vanilla CSS mind map editor (`MindMapEditor`), dual Vite build targets (desktop app embedded via `frontend/embed.go` and Obsidian `TextFileView` plugin built via `vite.obsidian.config.ts` into `internal/obsidian/dist/`), calling Go via generated Wails v3 bindings (`frontend/bindings/`)

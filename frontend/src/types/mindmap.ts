@@ -234,6 +234,10 @@ export interface NodeClipboard {
   sourceMapId: string;
   mode: 'copy' | 'cut';
   cutConsumed?: boolean;
+  /** Content of the nodes outside the branch that its links point to, by ID. */
+  linkedSources: Map<string, MindNode>;
+  /** Connections that the cut removed from the map. */
+  relationships?: NodeRelationship[];
 }
 
 export interface OpenMapResponse {

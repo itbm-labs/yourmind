@@ -19,17 +19,6 @@ const MAX_LAYOUT_DEPTH = 256;
 const MAX_LAYOUT_NODES = 25_000;
 const FALLBACK_COLOR = '#0d8a78';
 
-const VALID_LAYOUTS = new Set<LayoutType>([
-  'mindmap',
-  'right-tree',
-  'left-tree',
-  'org-down',
-  'org-up',
-  'radial',
-]);
-
-const VALID_SHAPES = new Set<Exclude<NodeShape, 'auto'>>(['pill', 'round', 'box', 'text']);
-
 export type NodeLinkRole = 'none' | 'source' | 'alias' | 'alias-descendant';
 
 export interface PositionedNode {
@@ -63,8 +52,6 @@ export interface PositionedNode {
 
 export interface PositionedEdge {
   id: string;
-  fromId: string;
-  toId: string;
   color: string;
   path: string;
   strokeWidth: number;
@@ -111,7 +98,7 @@ function getMeasureCtx(): CanvasRenderingContext2D | null {
 }
 
 function resolveShape(node: MindNode, depth: number): Exclude<NodeShape, 'auto'> {
-  if (node.shape && node.shape !== 'auto' && VALID_SHAPES.has(node.shape)) {
+  if (node.shape && node.shape !== 'auto') {
     return node.shape;
   }
   if (depth === 0) return 'round';
@@ -295,8 +282,7 @@ function buildInternalTree(
   root: MindNode,
   settings: MapSettings,
   isDark: boolean,
-  resolvedLayout: LayoutType,
-  fullRoot: MindNode = root,
+  fullRoot: MindNode,
 ): InternalNode {
   const palette = getActivePalette(settings, isDark);
   const fallbackColor = sanitiseHexColor(palette[0], FALLBACK_COLOR) || FALLBACK_COLOR;
@@ -410,9 +396,9 @@ function buildInternalTree(
 
         let childSide = side;
         if (depth === 0) {
-          if (resolvedLayout === 'right-tree') childSide = 'right';
-          else if (resolvedLayout === 'left-tree') childSide = 'left';
-          else if (resolvedLayout === 'mindmap') {
+          if (settings.layout === 'right-tree') childSide = 'right';
+          else if (settings.layout === 'left-tree') childSide = 'left';
+          else if (settings.layout === 'mindmap') {
             childSide =
               child.side === 'left' || child.side === 'right'
                 ? child.side
@@ -462,7 +448,7 @@ function buildInternalTree(
       box: measureNodeBox(
         displayNode,
         depth,
-        settings?.font ?? 'inter',
+        settings.font,
         linkRole === 'alias' || linkRole === 'source',
         details,
       ),
@@ -487,16 +473,7 @@ const H_GAP_BRANCH = 48;
 const V_GAP_SIBLING = 14;
 const V_GAP_TOP_BRANCH = 24;
 
-function computeVerticalSpan(
-  n: InternalNode,
-  depth = 0,
-  visited = new Set<InternalNode>(),
-): number {
-  if (visited.has(n) || depth >= MAX_LAYOUT_DEPTH) {
-    n.subtreeSpan = n.box.h;
-    return n.subtreeSpan;
-  }
-  visited.add(n);
+function computeVerticalSpan(n: InternalNode): number {
   if (n.children.length === 0) {
     n.subtreeSpan = n.box.h;
     return n.subtreeSpan;
@@ -504,7 +481,7 @@ function computeVerticalSpan(
   const gap = n.depth === 0 ? V_GAP_TOP_BRANCH : V_GAP_SIBLING;
   let total = 0;
   for (let i = 0; i < n.children.length; i++) {
-    total += computeVerticalSpan(n.children[i], depth + 1, visited);
+    total += computeVerticalSpan(n.children[i]);
     if (i > 0) total += gap;
   }
   n.subtreeSpan = Math.max(n.box.h, total);
@@ -516,12 +493,7 @@ function assignHorizontalBranch(
   anchorEdgeX: number,
   topY: number,
   dir: 1 | -1,
-  depth = 0,
-  visited = new Set<InternalNode>(),
 ): void {
-  if (visited.has(n) || depth > MAX_LAYOUT_DEPTH) return;
-  visited.add(n);
-
   n.cx = dir === 1 ? anchorEdgeX + n.box.w / 2 : anchorEdgeX - n.box.w / 2;
   n.cy = topY + n.subtreeSpan / 2;
 
@@ -536,7 +508,7 @@ function assignHorizontalBranch(
       : n.cx - n.box.w / 2 - H_GAP_BRANCH;
 
   for (const child of n.children) {
-    assignHorizontalBranch(child, nextEdgeX, cursorY, dir, depth + 1, visited);
+    assignHorizontalBranch(child, nextEdgeX, cursorY, dir);
     cursorY += child.subtreeSpan + gap;
   }
 }
@@ -584,23 +556,14 @@ const ORG_H_GAP = 22;
 const ORG_V_GAP_ROOT = 68;
 const ORG_V_GAP_BRANCH = 54;
 
-function computeHorizontalSpan(
-  n: InternalNode,
-  depth = 0,
-  visited = new Set<InternalNode>(),
-): number {
-  if (visited.has(n) || depth >= MAX_LAYOUT_DEPTH) {
-    n.subtreeSpan = n.box.w;
-    return n.subtreeSpan;
-  }
-  visited.add(n);
+function computeHorizontalSpan(n: InternalNode): number {
   if (n.children.length === 0) {
     n.subtreeSpan = n.box.w;
     return n.subtreeSpan;
   }
   let total = 0;
   for (let i = 0; i < n.children.length; i++) {
-    total += computeHorizontalSpan(n.children[i], depth + 1, visited);
+    total += computeHorizontalSpan(n.children[i]);
     if (i > 0) total += ORG_H_GAP;
   }
   n.subtreeSpan = Math.max(n.box.w, total);
@@ -612,12 +575,7 @@ function assignVerticalSubtree(
   leftX: number,
   anchorEdgeY: number,
   dirY: 1 | -1,
-  depth = 0,
-  visited = new Set<InternalNode>(),
 ): void {
-  if (visited.has(n) || depth > MAX_LAYOUT_DEPTH) return;
-  visited.add(n);
-
   n.cx = leftX + n.subtreeSpan / 2;
   n.cy = dirY === 1 ? anchorEdgeY + n.box.h / 2 : anchorEdgeY - n.box.h / 2;
 
@@ -630,7 +588,7 @@ function assignVerticalSubtree(
     dirY === 1 ? n.cy + n.box.h / 2 + vGap : n.cy - n.box.h / 2 - vGap;
 
   for (const child of n.children) {
-    assignVerticalSubtree(child, cursorX, nextEdgeY, dirY, depth + 1, visited);
+    assignVerticalSubtree(child, cursorX, nextEdgeY, dirY);
     cursorX += child.subtreeSpan + ORG_H_GAP;
   }
 }
@@ -658,23 +616,14 @@ function layoutOrgChart(root: InternalNode, dirY: 1 | -1): void {
 
 // --- Radial Layout ---
 
-function computeLeafWeights(
-  n: InternalNode,
-  depth = 0,
-  visited = new Set<InternalNode>(),
-): number {
-  if (visited.has(n) || depth >= MAX_LAYOUT_DEPTH) {
-    n.leafWeight = 1;
-    return 1;
-  }
-  visited.add(n);
+function computeLeafWeights(n: InternalNode): number {
   if (n.children.length === 0) {
     n.leafWeight = 1;
     return 1;
   }
   let sum = 0;
   for (const child of n.children) {
-    sum += computeLeafWeights(child, depth + 1, visited);
+    sum += computeLeafWeights(child);
   }
   n.leafWeight = Math.max(1, sum);
   return n.leafWeight;
@@ -691,15 +640,12 @@ function layoutRadial(root: InternalNode): void {
   // rings can never invert inside crowded inner rings.
   const ringCounts = new Map<number, number>();
   let maxDepth = 0;
-  const countVisited = new Set<InternalNode>();
-  const countRings = (n: InternalNode, depth: number) => {
-    if (countVisited.has(n) || depth > MAX_LAYOUT_DEPTH) return;
-    countVisited.add(n);
+  const countRings = (n: InternalNode) => {
     ringCounts.set(n.depth, (ringCounts.get(n.depth) ?? 0) + 1);
     if (n.depth > maxDepth) maxDepth = n.depth;
-    for (const c of n.children) countRings(c, depth + 1);
+    for (const c of n.children) countRings(c);
   };
-  countRings(root, 0);
+  countRings(root);
 
   const ringRadii = new Map<number, number>();
   ringRadii.set(0, 0);
@@ -711,17 +657,8 @@ function layoutRadial(root: InternalNode): void {
     ringRadii.set(d, Math.max(minStepRadius, minCircRadius));
   }
 
-  const sectorVisited = new Set<InternalNode>();
-  const assignSector = (
-    n: InternalNode,
-    startAngle: number,
-    endAngle: number,
-    depth: number,
-  ) => {
-    if (sectorVisited.has(n) || depth >= MAX_LAYOUT_DEPTH) return;
-    sectorVisited.add(n);
-    if (n.children.length === 0) return;
-    const totalWeight = n.children.reduce((acc, c) => acc + c.leafWeight, 0) || 1;
+  const assignSector = (n: InternalNode, startAngle: number, endAngle: number) => {
+    const totalWeight = n.children.reduce((acc, c) => acc + c.leafWeight, 0);
     let cursor = startAngle;
     for (const child of n.children) {
       const span = ((endAngle - startAngle) * child.leafWeight) / totalWeight;
@@ -730,14 +667,14 @@ function layoutRadial(root: InternalNode): void {
       child.cx = Math.cos(mid) * r;
       child.cy = Math.sin(mid) * r;
       child.side = child.cx >= 0 ? 'right' : 'left';
-      assignSector(child, cursor, cursor + span, depth + 1);
+      assignSector(child, cursor, cursor + span);
       cursor += span;
     }
   };
 
   // Start slightly above top-right so branches fan gracefully clockwise.
   const startAngle = -Math.PI / 2.6;
-  assignSector(root, startAngle, startAngle + Math.PI * 2, 0);
+  assignSector(root, startAngle, startAngle + Math.PI * 2);
 }
 
 // --- Connector Path Generators ---
@@ -871,23 +808,10 @@ export function computeLayout(
   isDark: boolean,
   fullRoot: MindNode = root,
 ): LayoutResult {
-  const resolvedLayout: LayoutType = VALID_LAYOUTS.has(settings?.layout)
-    ? settings.layout
-    : 'mindmap';
-  const resolvedLineStyle: LineStyle =
-    settings?.lineStyle === 'elbow' || settings?.lineStyle === 'straight'
-      ? settings.lineStyle
-      : 'curved';
+  const { layout, lineStyle } = settings;
+  const internalRoot = buildInternalTree(root, settings, isDark, fullRoot);
 
-  const internalRoot = buildInternalTree(root, settings, isDark, resolvedLayout, fullRoot);
-
-  switch (resolvedLayout) {
-    case 'right-tree':
-      layoutHorizontal(internalRoot, 'right-tree');
-      break;
-    case 'left-tree':
-      layoutHorizontal(internalRoot, 'left-tree');
-      break;
+  switch (layout) {
     case 'org-down':
       layoutOrgChart(internalRoot, 1);
       break;
@@ -897,19 +821,14 @@ export function computeLayout(
     case 'radial':
       layoutRadial(internalRoot);
       break;
-    case 'mindmap':
     default:
-      layoutHorizontal(internalRoot, 'mindmap');
-      break;
+      layoutHorizontal(internalRoot, layout);
   }
 
   const nodes: PositionedNode[] = [];
   const nodeMap = new Map<string, PositionedNode>();
-  const collectVisited = new Set<InternalNode>();
 
-  const collect = (n: InternalNode, depth: number) => {
-    if (collectVisited.has(n) || depth > MAX_LAYOUT_DEPTH) return;
-    collectVisited.add(n);
+  const collect = (n: InternalNode) => {
     const pos: PositionedNode = {
       node: n.node,
       id: n.id,
@@ -940,9 +859,9 @@ export function computeLayout(
     };
     nodes.push(pos);
     nodeMap.set(pos.id, pos);
-    for (const child of n.children) collect(child, depth + 1);
+    for (const child of n.children) collect(child);
   };
-  collect(internalRoot, 0);
+  collect(internalRoot);
 
   const edges: PositionedEdge[] = [];
   for (const child of nodes) {
@@ -951,10 +870,8 @@ export function computeLayout(
     if (!parent) continue;
     edges.push({
       id: `${parent.id}->${child.id}`,
-      fromId: parent.id,
-      toId: child.id,
       color: child.color,
-      path: buildEdgePath(parent, child, resolvedLayout, resolvedLineStyle),
+      path: buildEdgePath(parent, child, layout, lineStyle),
       strokeWidth: child.depth === 1 ? 3 : 2,
       isLinked: child.linkRole === 'alias' || child.linkRole === 'alias-descendant',
     });
@@ -1009,63 +926,49 @@ export function findSpatialNeighbor(
   const childrenOf = (id: string) =>
     layoutResult.nodes.filter((n) => n.parentId === id);
 
+  /** The node whose centre is closest to the current one along `axis`. */
+  const nearest = (candidates: PositionedNode[], axis: 'cx' | 'cy') =>
+    candidates.reduce<PositionedNode | null>(
+      (best, n) =>
+        !best || Math.abs(n[axis] - current[axis]) < Math.abs(best[axis] - current[axis]) ? n : best,
+      null,
+    )?.id;
+
+  /** The next sibling along `axis`, or undefined at the end of the row. */
+  const adjacentSibling = (axis: 'cx' | 'cy', step: 1 | -1) => {
+    const sorted = [...siblings].sort((a, b) => a[axis] - b[axis]);
+    return sorted[sorted.findIndex((s) => s.id === currentId) + step]?.id;
+  };
+
   const siblings = current.parentId
     ? childrenOf(current.parentId).filter((s) =>
         layout === 'mindmap' && current.depth === 1 ? s.side === current.side : true,
       )
     : [];
 
+  let target: string | null | undefined;
   if (layout === 'mindmap' || layout === 'right-tree' || layout === 'left-tree') {
     if (direction === 'ArrowUp' || direction === 'ArrowDown') {
-      const sorted = [...siblings].sort((a, b) => a.cy - b.cy);
-      const idx = sorted.findIndex((s) => s.id === currentId);
-      const nextIdx = direction === 'ArrowUp' ? idx - 1 : idx + 1;
-      if (idx !== -1 && nextIdx >= 0 && nextIdx < sorted.length) {
-        return sorted[nextIdx].id;
-      }
-    }
-
-    const kids = childrenOf(currentId);
-    if (current.depth === 0) {
-      if (direction === 'ArrowRight') {
-        const rightKids = kids.filter((k) => k.cx >= current.cx).sort((a, b) => Math.abs(a.cy - current.cy) - Math.abs(b.cy - current.cy));
-        if (rightKids.length > 0) return rightKids[0].id;
-      }
-      if (direction === 'ArrowLeft') {
-        const leftKids = kids.filter((k) => k.cx < current.cx).sort((a, b) => Math.abs(a.cy - current.cy) - Math.abs(b.cy - current.cy));
-        if (leftKids.length > 0) return leftKids[0].id;
-      }
+      target = adjacentSibling('cy', direction === 'ArrowUp' ? -1 : 1);
+    } else if (current.depth === 0) {
+      const isRight = direction === 'ArrowRight';
+      target = nearest(
+        childrenOf(currentId).filter((k) => k.cx >= current.cx === isRight),
+        'cy',
+      );
     } else {
-      const isLeft = current.side === 'left';
-      const towardsChildren = isLeft ? direction === 'ArrowLeft' : direction === 'ArrowRight';
-      const towardsParent = isLeft ? direction === 'ArrowRight' : direction === 'ArrowLeft';
-
-      if (towardsParent && current.parentId) return current.parentId;
-      if (towardsChildren && kids.length > 0) {
-        const sorted = [...kids].sort((a, b) => Math.abs(a.cy - current.cy) - Math.abs(b.cy - current.cy));
-        return sorted[0].id;
-      }
+      const outwards = current.side === 'left' ? 'ArrowLeft' : 'ArrowRight';
+      target = direction === outwards ? nearest(childrenOf(currentId), 'cy') : current.parentId;
     }
-  }
-
-  if (layout === 'org-down' || layout === 'org-up') {
-    const down = layout === 'org-down';
+  } else if (layout === 'org-down' || layout === 'org-up') {
     if (direction === 'ArrowLeft' || direction === 'ArrowRight') {
-      const sorted = [...siblings].sort((a, b) => a.cx - b.cx);
-      const idx = sorted.findIndex((s) => s.id === currentId);
-      const nextIdx = direction === 'ArrowLeft' ? idx - 1 : idx + 1;
-      if (idx !== -1 && nextIdx >= 0 && nextIdx < sorted.length) {
-        return sorted[nextIdx].id;
-      }
-    }
-    const towardsChildren = down ? direction === 'ArrowDown' : direction === 'ArrowUp';
-    const towardsParent = down ? direction === 'ArrowUp' : direction === 'ArrowDown';
-    if (towardsParent && current.parentId) return current.parentId;
-    if (towardsChildren) {
-      const kids = childrenOf(currentId).sort((a, b) => Math.abs(a.cx - current.cx) - Math.abs(b.cx - current.cx));
-      if (kids.length > 0) return kids[0].id;
+      target = adjacentSibling('cx', direction === 'ArrowLeft' ? -1 : 1);
+    } else {
+      const outwards = layout === 'org-down' ? 'ArrowDown' : 'ArrowUp';
+      target = direction === outwards ? nearest(childrenOf(currentId), 'cx') : current.parentId;
     }
   }
+  if (target) return target;
 
   // Geometric directional fallback (works seamlessly for Radial and cross-branch jumps).
   const dirVec: Record<typeof direction, [number, number]> = {

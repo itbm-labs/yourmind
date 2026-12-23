@@ -464,7 +464,10 @@ export function cloneNode(node: MindNode): MindNode {
  * inside the cloned subtree are remapped to the new IDs; external `linkTo`
  * pointers are preserved only when `existingRoot` contains their target.
  */
-export function cloneNodeWithFreshIds(node: MindNode, existingRoot?: MindNode): MindNode {
+function cloneNodeWithFreshIds(
+  node: MindNode,
+  existingRoot?: MindNode,
+): { node: MindNode; idMap: Map<string, string> } {
   const idMap = new Map<string, string>();
   for (const id of buildNodeIndex(node).keys()) {
     idMap.set(id, generateNodeId());
@@ -485,7 +488,7 @@ export function cloneNodeWithFreshIds(node: MindNode, existingRoot?: MindNode): 
 
   const cloned = cloneNode(node);
   refresh(cloned);
-  return cloned;
+  return { node: cloned, idMap };
 }
 
 /**
@@ -518,6 +521,64 @@ export function snapshotSubtreeForCopy(root: MindNode, instanceOrNodeId: string)
   };
 
   return walk(canonical, 0);
+}
+
+/**
+ * Copies the content behind every link in `subtree` that points outside it, so that the branch can
+ * be pasted where those nodes do not exist.
+ */
+export function snapshotLinkedSources(root: MindNode, subtree: MindNode): Map<string, MindNode> {
+  const own = buildNodeIndex(subtree);
+  const sources = new Map<string, MindNode>();
+  const collect = (branch: MindNode) => {
+    for (const { linkTo } of buildNodeIndex(branch).values()) {
+      if (!linkTo || own.has(linkTo) || sources.has(linkTo)) continue;
+      const source = snapshotSubtreeForCopy(root, linkTo);
+      if (!source) continue;
+      sources.set(linkTo, source);
+      collect(source);
+    }
+  };
+  collect(subtree);
+  return sources;
+}
+
+/**
+ * Gives the links in `subtree` that would have no target in `root` their own content. The first link
+ * to each missing node takes over its content from `sources`, and later ones link to the first.
+ */
+function adoptMissingSources(
+  subtree: MindNode,
+  root: MindNode,
+  sources: Map<string, MindNode>,
+): MindNode {
+  const existing = buildNodeIndex(root);
+  const present = new Set(buildNodeIndex(subtree).keys());
+  const adoptedBy = new Map<string, string>();
+
+  const walk = (node: MindNode, depth: number): MindNode => {
+    const { linkTo } = node;
+    if (depth >= MAX_TREE_DEPTH) return node;
+    if (!linkTo || existing.has(linkTo) || present.has(linkTo)) {
+      return { ...node, children: safeChildren(node).map((child) => walk(child, depth + 1)) };
+    }
+    const adopter = adoptedBy.get(linkTo);
+    if (adopter) return { ...node, linkTo: adopter };
+    const source = sources.get(linkTo);
+    if (!source) return { ...node, linkTo: undefined };
+
+    adoptedBy.set(linkTo, node.id);
+    // Two sources can contain the same branch. Give the second copy its own IDs.
+    const sourceIds = [...buildNodeIndex(source).keys()].filter((id) => id !== source.id);
+    const branch = sourceIds.some((id) => present.has(id) || existing.has(id))
+      ? cloneNodeWithFreshIds(source).node
+      : source;
+    for (const child of safeChildren(branch)) {
+      for (const id of buildNodeIndex(child).keys()) present.add(id);
+    }
+    return walk(adoptCanonicalContent(node, source, safeChildren(branch), true), depth);
+  };
+  return walk(subtree, 0);
 }
 
 export function findNode(root: MindNode, id: string): MindNode | null {
@@ -1021,7 +1082,7 @@ export function duplicateBranch(
   if (!source) return { root, newNodeId: root.id };
 
   const isDepthOne = found.parent.id === root.id;
-  const cloned = cloneNodeWithFreshIds(source, root);
+  const { node: cloned } = cloneNodeWithFreshIds(source, root);
   if (isDepthOne) {
     cloned.side = resolveDepthOneSide(source, found.index);
   }
@@ -1074,16 +1135,25 @@ export function pasteSubtreeAsChild(
   root: MindNode,
   parentInstanceId: string,
   subtree: MindNode,
-  preserveOriginalIds = false,
-): { root: MindNode; newNodeId: string; newInstanceId: string; added: boolean } {
+  { preserveIds = false, linkedSources = new Map<string, MindNode>() } = {},
+): {
+  root: MindNode;
+  newNodeId: string;
+  newInstanceId: string;
+  added: boolean;
+  /** The new ID of each pasted node, by the ID that it had in `subtree`. */
+  idMap: Map<string, string>;
+} {
   const existingIndex = buildNodeIndex(root);
-  const canPreserveIds =
-    preserveOriginalIds &&
-    ![...buildNodeIndex(subtree).keys()].some((id) => existingIndex.has(id));
-  const cloned = canPreserveIds ? cloneNode(subtree) : cloneNodeWithFreshIds(subtree, root);
+  const complete = adoptMissingSources(subtree, root, linkedSources);
+  const ids = [...buildNodeIndex(complete).keys()];
+  const { node: cloned, idMap } =
+    preserveIds && !ids.some((id) => existingIndex.has(id))
+      ? { node: cloneNode(complete), idMap: new Map(ids.map((id) => [id, id])) }
+      : cloneNodeWithFreshIds(complete, root);
 
   const attached = attachChild(root, parentInstanceId, cloned);
-  if (!attached) return { root, newNodeId: '', newInstanceId: '', added: false };
+  if (!attached) return { root, newNodeId: '', newInstanceId: '', added: false, idMap };
 
   return {
     // Links inside the pasted subtree can create a cycle in the destination.
@@ -1091,6 +1161,7 @@ export function pasteSubtreeAsChild(
     newNodeId: cloned.id,
     newInstanceId: attached.newInstanceId,
     added: true,
+    idMap,
   };
 }
 
@@ -1104,7 +1175,7 @@ export function pasteNodesAsChildren(
   let addedCount = 0;
 
   for (const node of nodes) {
-    const res = pasteSubtreeAsChild(curRoot, parentInstanceId, node, false);
+    const res = pasteSubtreeAsChild(curRoot, parentInstanceId, node);
     if (res.added) {
       curRoot = res.root;
       if (!firstInstanceId) firstInstanceId = res.newInstanceId;
@@ -1171,7 +1242,7 @@ export function unlinkNode(root: MindNode, aliasInstanceOrNodeId: string): MindN
     return updateNode(root, leafId, { linkTo: undefined });
   }
 
-  const children = safeChildren(cloneNodeWithFreshIds(canonical, root));
+  const children = safeChildren(cloneNodeWithFreshIds(canonical, root).node);
   return transformTree(root, (node) =>
     node.id === leafId ? adoptCanonicalContent(node, canonical, children, true) : node,
   );
@@ -1493,6 +1564,14 @@ export function relationshipArrow(direction: RelationshipDirection | undefined):
   }
 }
 
+/** The direction as read from the other end of the connection. */
+export function reverseDirection(
+  direction: RelationshipDirection | undefined,
+): RelationshipDirection {
+  if (direction === 'both' || direction === 'none') return direction;
+  return direction === 'backward' ? 'forward' : 'backward';
+}
+
 export function reverseRelationship(
   relationships: NodeRelationship[] | undefined,
   id: string,
@@ -1558,6 +1637,35 @@ export function pruneRelationships(
   return out.length > 0 ? out : undefined;
 }
 
+/**
+ * Adds back the connections of a branch that was cut and then pasted into `root`. `idMap` gives the
+ * new ID of each pasted node. A connection to a node outside the branch returns only if the branch
+ * kept its IDs, so that a second paste does not connect its copy to the same nodes again.
+ */
+export function restoreRelationships(
+  current: NodeRelationship[] | undefined,
+  cut: NodeRelationship[],
+  root: MindNode,
+  idMap: Map<string, string>,
+): NodeRelationship[] | undefined {
+  const index = buildNodeIndex(root);
+  const usedIds = new Set(current?.map((rel) => rel.id));
+  const restored: NodeRelationship[] = [];
+  for (const rel of cut) {
+    const fromId = idMap.get(rel.fromId);
+    const toId = idMap.get(rel.toId);
+    const isMove = fromId === rel.fromId || toId === rel.toId;
+    if (isMove) {
+      // Deleting a linked node can hand its connections to a linked copy, which then keeps them.
+      if (usedIds.has(rel.id) || !index.has(rel.fromId) || !index.has(rel.toId)) continue;
+      restored.push(rel);
+    } else if (fromId && toId) {
+      restored.push({ ...rel, id: generateRelationshipId(), fromId, toId });
+    }
+  }
+  return restored.length > 0 ? [...(current ?? []), ...restored] : current;
+}
+
 export function findRelationshipsForNode(
   relationships: NodeRelationship[] | undefined,
   nodeId: string,
@@ -1566,5 +1674,3 @@ export function findRelationshipsForNode(
   const leafId = getInstanceLeafNodeId(nodeId);
   return relationships.filter((r) => r.fromId === leafId || r.toId === leafId);
 }
-
-

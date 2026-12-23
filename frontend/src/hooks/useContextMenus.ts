@@ -187,5 +187,3 @@ export function useContextMenus({
     handleOpenCanvasContextMenu,
   };
 }
-
-export type ContextMenus = ReturnType<typeof useContextMenus>;

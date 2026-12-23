@@ -1,4 +1,4 @@
-.PHONY: help build-frontend build-obsidian bindings dev-desktop build-desktop package-dmg test clean
+.PHONY: help build-frontend build-obsidian bindings dev-desktop build-desktop package-dmg test acknowledgements clean
 
 help:
 	@echo "YourMind — local-first desktop mind mapping with Obsidian-style vaults"
@@ -10,6 +10,7 @@ help:
 	@echo "  make build-desktop  Build native desktop app with Wails v3"
 	@echo "  make package-dmg    Build universal macOS .app and package into a .dmg (macOS only)"
 	@echo "  make test           Run Go and frontend tests, lint, typecheck, and the Obsidian plugin build"
+	@echo "  make acknowledgements Write frontend/acknowledgements.html again after a dependency changes"
 	@echo "  make clean          Remove build outputs (bin, build/bin, frontend/dist, internal/obsidian/dist)"
 
 build-frontend:
@@ -35,6 +36,13 @@ test:
 	cd frontend && npm run lint && npx tsc -b && npm test && npm run build:obsidian
 	go test -v -race -tags purego ./...
 	go vet -tags purego ./...
+
+# The Acknowledgements window's page, from the licences of everything that the
+# app includes. go test ./build/acknowledgements fails until this runs again
+# after a dependency changes.
+acknowledgements:
+	cd frontend && npm ci
+	go run ./build/acknowledgements -o frontend/acknowledgements.html
 
 clean:
 	rm -rf bin build/bin frontend/dist internal/obsidian/dist

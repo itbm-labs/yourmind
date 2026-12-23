@@ -269,9 +269,7 @@ export function useInlineEditing({
   const handleStartEdit = useCallback(
     (id: string, initialText?: string) => {
       if (isReadOnlyRef.current || editingSessionRef.current?.id === id) return;
-      if (editingSessionRef.current && editingSessionRef.current.id !== id) {
-        commitActiveEditSync();
-      }
+      if (editingSessionRef.current) commitActiveEditSync();
       const currentDoc = historyRef.current?.present;
       if (!currentDoc) return;
       const canonical = resolveCanonicalNode(currentDoc.root, id);

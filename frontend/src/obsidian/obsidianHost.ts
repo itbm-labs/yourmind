@@ -1,6 +1,6 @@
 import { type App, Notice, Platform } from 'obsidian';
 import type { EditorHost } from '../api/editorHost';
-import { isSafeExternalUrl } from '../state/exportImport';
+import { isSafeExternalUrl } from '../state/normaliseMap';
 import { CURRENT_SCHEMA_VERSION } from '../state/schemaVersion';
 import type { AttachmentPreview, MindMap, NodeAttachment } from '../types/mindmap';
 

@@ -318,6 +318,7 @@ export function MindMapEditor({
 
         {detailsOpen && selectedNode && (
           <NodeDetailsDrawer
+            key={activeMap.id}
             ref={detailsDrawerRef}
             vaultId={vaultId}
             node={selectedNode}

@@ -24,8 +24,9 @@ import type {
   VaultMigrationResult,
 } from '../types/mindmap';
 
-export const EVENT_UPDATE_STATUS = 'yourmind:update-status';
-export const EVENT_OPEN_UPDATES = 'yourmind:open-updates';
+const EVENT_UPDATE_STATUS = 'yourmind:update-status';
+const EVENT_OPEN_UPDATES = 'yourmind:open-updates';
+const EVENT_COLOR_MODE = 'yourmind:color-mode';
 
 interface DesktopBridgeWindow extends Window {
   webkit?: {
@@ -39,7 +40,6 @@ interface DesktopBridgeWindow extends Window {
 }
 
 function hasDesktopBridge(): boolean {
-  if (typeof window === 'undefined') return false;
   const w = window as DesktopBridgeWindow;
   return Boolean(w.webkit?.messageHandlers?.external || w.chrome?.webview);
 }
@@ -116,9 +116,7 @@ export const backend = {
   },
 
   async confirm(title: string, message: string, confirmLabel = 'Confirm'): Promise<boolean> {
-    if (!hasDesktopBridge() && typeof window !== 'undefined' && typeof window.confirm === 'function') {
-      return window.confirm(message);
-    }
+    if (!hasDesktopBridge()) return window.confirm(message);
     const choice = await invoke(() =>
       Dialogs.Question({
         Title: title,
@@ -138,6 +136,18 @@ export const backend = {
 
   setColorMode(mode: ColorMode): Promise<void> {
     return invoke(() => AppBinding.SetColorMode(mode));
+  },
+
+  onColorMode(listener: (mode: ColorMode) => void): () => void {
+    if (!hasDesktopBridge()) return () => {};
+    return Events.On(EVENT_COLOR_MODE, (ev: { data?: unknown }) => {
+      const raw = Array.isArray(ev?.data) ? ev.data[0] : ev?.data;
+      if (raw === 'light' || raw === 'dark' || raw === 'system') listener(raw);
+    });
+  },
+
+  openAcknowledgements(): Promise<void> {
+    return invoke(() => AppBinding.OpenAcknowledgements());
   },
 
   async getUpdateStatus(): Promise<UpdateStatus> {
@@ -232,10 +242,6 @@ export const backend = {
 
   async switchVault(vaultID: string): Promise<AppState> {
     return normaliseAppState(await invoke(() => AppBinding.SwitchVault(vaultID)));
-  },
-
-  async renameVault(vaultID: string, newName: string): Promise<AppState> {
-    return normaliseAppState(await invoke(() => AppBinding.RenameVault(vaultID, newName)));
   },
 
   async removeVault(vaultID: string): Promise<AppState> {

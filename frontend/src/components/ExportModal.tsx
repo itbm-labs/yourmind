@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Code2, FileJson, FileText, Image as ImageIcon, X } from 'lucide-react';
 import { errorMessage } from '../state/errors';
+import { MAP_FILE_SUFFIX } from '../state/schemaVersion';
 import type { MindMap } from '../types/mindmap';
 import {
   exportAsJson,
@@ -28,56 +29,29 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const handlePng = async () => {
+  const runExport = async (fileName: string, write: () => void | Promise<void>) => {
     if (busy) return;
+    setBusy(true);
+    setError(null);
     try {
-      setBusy(true);
-      setError(null);
-      await exportAsPng(map, { dark: darkBg, transparent, scale });
-      onExported(`Exported ${map.title}.png (${scale}×)`);
+      await write();
+      onExported(`Exported ${fileName}`);
       onClose();
     } catch (err) {
-      setError(errorMessage(err, 'PNG export failed'));
+      setError(errorMessage(err, `Could not export ${fileName}`));
     } finally {
       setBusy(false);
     }
   };
 
-  const handleSvg = () => {
-    if (busy) return;
-    try {
-      setError(null);
-      exportAsSvg(map, { dark: darkBg, transparent });
-      onExported(`Exported ${map.title}.svg`);
-      onClose();
-    } catch (err) {
-      setError(errorMessage(err, 'SVG export failed'));
-    }
-  };
-
-  const handleMarkdown = () => {
-    if (busy) return;
-    try {
-      setError(null);
-      exportAsMarkdown(map);
-      onExported(`Exported ${map.title}.md`);
-      onClose();
-    } catch (err) {
-      setError(errorMessage(err, 'Markdown export failed'));
-    }
-  };
-
-  const handleJson = () => {
-    if (busy) return;
-    try {
-      setError(null);
-      exportAsJson(map);
-      onExported(`Exported ${map.title}.ymind`);
-      onClose();
-    } catch (err) {
-      setError(errorMessage(err, 'YourMind export failed'));
-    }
-  };
+  const handlePng = () =>
+    runExport(`${map.title}.png (${scale}×)`, () =>
+      exportAsPng(map, { dark: darkBg, transparent, scale }),
+    );
+  const handleSvg = () =>
+    runExport(`${map.title}.svg`, () => exportAsSvg(map, { dark: darkBg, transparent }));
+  const handleMarkdown = () => runExport(`${map.title}.md`, () => exportAsMarkdown(map));
+  const handleJson = () => runExport(`${map.title}${MAP_FILE_SUFFIX}`, () => exportAsJson(map));
 
   return (
     <div
@@ -156,7 +130,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             >
               <span className="export-option-title">
                 <ImageIcon size={16} style={{ color: 'var(--accent-text)' }} />
-                <span>{busy ? 'Exporting PNG…' : 'PNG image'}</span>
+                <span>{busy ? 'Exporting…' : 'PNG image'}</span>
               </span>
               <span className="export-option-desc">
                 Crisp {scale}× raster image for slides and notes.
@@ -167,7 +141,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               type="button"
               className="export-option"
               disabled={busy}
-              onClick={handleSvg}
+              onClick={() => void handleSvg()}
             >
               <span className="export-option-title">
                 <Code2 size={16} style={{ color: 'var(--accent-text)' }} />
@@ -182,7 +156,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               type="button"
               className="export-option"
               disabled={busy}
-              onClick={handleMarkdown}
+              onClick={() => void handleMarkdown()}
             >
               <span className="export-option-title">
                 <FileText size={16} style={{ color: 'var(--accent-text)' }} />
@@ -197,7 +171,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               type="button"
               className="export-option"
               disabled={busy}
-              onClick={handleJson}
+              onClick={() => void handleJson()}
             >
               <span className="export-option-title">
                 <FileJson size={16} style={{ color: 'var(--accent-text)' }} />

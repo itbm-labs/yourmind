@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import type { LayoutType, MindMap, MindNode } from '../types/mindmap';
-import { normaliseMindMap } from './exportImport';
+import { normaliseMindMap } from './normaliseMap';
 import { computeLayout } from './layoutEngine';
 import { computeRoutedRelationships } from './relationshipLayout';
 

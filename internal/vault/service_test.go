@@ -883,6 +883,36 @@ func TestParentValidationOnCreateFolderAndSaveMap(t *testing.T) {
 	}
 }
 
+func TestMapsWithSpacesAroundTheirNamesOpen(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows drops spaces at the end of a folder name")
+	}
+	svc := newTestService(t)
+	vaultDir := filepath.Join(t.TempDir(), "SpaceVault")
+	v, err := svc.AddVault(vaultDir, "", true, false)
+	if err != nil {
+		t.Fatalf("AddVault: %v", err)
+	}
+	folder := filepath.Join(vaultDir, " Ideas ")
+	if err := os.Mkdir(folder, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(folder, "Plan.ymind.json"), []byte(`{"title":"Plan"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	tree, err := svc.ListTree(v.ID)
+	if err != nil || len(tree) != 1 || len(tree[0].Children) != 1 {
+		t.Fatalf("ListTree: %+v, err %v", tree, err)
+	}
+	if _, err := svc.ReadMap(v.ID, tree[0].Children[0].Path); err != nil {
+		t.Errorf("ReadMap: %v", err)
+	}
+	if _, err := svc.CreateMap(v.ID, tree[0].Path, "Second", nil); err != nil {
+		t.Errorf("CreateMap: %v", err)
+	}
+}
+
 func TestSanitiseSegmentEdgeCases(t *testing.T) {
 	validCases := []struct {
 		in   string
@@ -1429,15 +1459,16 @@ func TestVaultAttachmentsLifecyclePreviewAndContainment(t *testing.T) {
 		0x42, 0x60, 0x82,
 	}
 
-	// 1. AddAttachmentFromPath copies an external source file into .yourmind/attachments.
+	// 1. AddAttachmentsFromPaths copies an external source file into .yourmind/attachments.
 	srcPNG := filepath.Join(base, "wireframe sketch.png")
 	if err := os.WriteFile(srcPNG, tinyPNG, 0o600); err != nil {
 		t.Fatalf("write srcPNG: %v", err)
 	}
-	imgAtt, err := svc.AddAttachmentFromPath(v.ID, srcPNG)
-	if err != nil {
-		t.Fatalf("AddAttachmentFromPath: %v", err)
+	images, err := svc.AddAttachmentsFromPaths(v.ID, []string{srcPNG})
+	if err != nil || len(images) != 1 {
+		t.Fatalf("AddAttachmentsFromPaths: %v (%d items)", err, len(images))
 	}
+	imgAtt := images[0]
 	if !strings.HasPrefix(imgAtt.Path, model.AttachmentsDirRel+"/") || !strings.HasSuffix(imgAtt.Path, ".png") {
 		t.Fatalf("unexpected attachment path: %+v", imgAtt)
 	}

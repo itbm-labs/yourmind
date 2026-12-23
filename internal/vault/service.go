@@ -260,26 +260,6 @@ func (s *Service) RemoveVault(vaultID string) (model.AppState, error) {
 	return s.GetState(), nil
 }
 
-// RenameVault updates the display name of a registered vault (does not move files on disk).
-func (s *Service) RenameVault(vaultID, newName string) (model.AppState, error) {
-	trimmed := strings.TrimSpace(newName)
-	if trimmed == "" {
-		return model.AppState{}, errors.New("vault name cannot be empty")
-	}
-	err := s.store.Update(func(cfg *model.AppConfig) error {
-		idx, err := requireVault(cfg.Vaults, vaultID)
-		if err != nil {
-			return err
-		}
-		cfg.Vaults[idx].Name = trimmed
-		return nil
-	})
-	if err != nil {
-		return model.AppState{}, err
-	}
-	return s.GetState(), nil
-}
-
 func (s *Service) resolveVault(vaultID string) (string, string, error) {
 	cfg := s.store.Snapshot()
 	if vaultID == "" {

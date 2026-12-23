@@ -2,7 +2,7 @@ import { createRef } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { Notice, TextFileView, type Plugin, type TFile, type WorkspaceLeaf } from 'obsidian';
 import type { EditorHost } from '../api/editorHost';
-import { createEmptyMindMap, parseAndCheckMindMap } from '../state/exportImport';
+import { createEmptyMindMap, parseAndCheckMindMap } from '../state/normaliseMap';
 import { errorMessage } from '../state/errors';
 import {
   CURRENT_SCHEMA_VERSION,

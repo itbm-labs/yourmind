@@ -144,6 +144,14 @@ export function MoveEntry(vaultID: string, sourceRel: string, targetFolderRel: s
 }
 
 /**
+ * OpenAcknowledgements opens the window that lists the open source software in YourMind with its
+ * licences, or brings that window forward if it is already open.
+ */
+export function OpenAcknowledgements(): $CancellablePromise<void> {
+    return $Call.ByID(3225726808);
+}
+
+/**
  * OpenAttachment opens a vault attachment in the user's default OS application after validating
  * vault containment and blocking direct execution of script/executable launcher extensions.
  */
@@ -210,13 +218,6 @@ export function RenameEntry(vaultID: string, relPath: string, newName: string): 
 }
 
 /**
- * RenameVault updates a registered vault's display label.
- */
-export function RenameVault(vaultID: string, newName: string): $CancellablePromise<model$0.AppState> {
-    return $Call.ByID(2938942589, vaultID, newName);
-}
-
-/**
  * RestartToApplyUpdate spawns the Wails v3 swap helper and restarts YourMind into the new version.
  */
 export function RestartToApplyUpdate(): $CancellablePromise<void> {
@@ -245,7 +246,7 @@ export function SetAutoCheckUpdates(enabled: boolean): $CancellablePromise<void>
 }
 
 /**
- * SetColorMode persists the preferred theme mode (light, dark, system).
+ * SetColorMode persists the preferred theme mode (light, dark, system) and tells every open window.
  */
 export function SetColorMode(mode: string): $CancellablePromise<void> {
     return $Call.ByID(3828633889, mode);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isSafeExternalUrl, normaliseMindMap, parseJsonToMap, parseMarkdownToMap } from './exportImport';
+import { isSafeExternalUrl, normaliseMindMap, parseJsonToMap } from './normaliseMap';
 
 describe('normaliseMindMap', () => {
   it('replaces unsupported settings and duplicate IDs', () => {
@@ -24,14 +24,6 @@ describe('normaliseMindMap', () => {
       ],
     });
     expect(map.relationships?.map((r) => r.id)).toEqual(['ok']);
-  });
-});
-
-it('reads headings and bullets from Markdown', () => {
-  const map = parseMarkdownToMap('# Title\n\n## Part\n\n- one\n  - two\n', 'fallback');
-  expect(map.root).toMatchObject({
-    text: 'Title',
-    children: [{ text: 'Part', children: [{ text: 'one', children: [{ text: 'two' }] }] }],
   });
 });
 

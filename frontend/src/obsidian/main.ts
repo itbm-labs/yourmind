@@ -1,7 +1,7 @@
 import { Notice, Plugin, TFolder, normalizePath } from 'obsidian';
 import '../index.css';
 import './obsidian.css';
-import { createEmptyMindMap } from '../state/exportImport';
+import { createEmptyMindMap } from '../state/normaliseMap';
 import { MAP_FILE_SUFFIX } from '../state/schemaVersion';
 import { VIEW_TYPE_YOURMIND, YourMindView } from './YourMindView';
 

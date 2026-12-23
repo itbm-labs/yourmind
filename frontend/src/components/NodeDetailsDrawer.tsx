@@ -48,8 +48,9 @@ import type {
   NodeLink,
 } from '../types/mindmap';
 import type { PositionedNode } from '../state/layoutEngine';
-import { isSafeExternalUrl } from '../state/exportImport';
+import { isSafeExternalUrl } from '../state/normaliseMap';
 import { errorMessage } from '../state/errors';
+import { formatFileSize } from '../state/format';
 import { generateDetailId } from '../state/ids';
 import { toggleMarkdownTaskLine } from '../state/treeOps';
 import { MarkdownView } from './MarkdownView';
@@ -82,13 +83,6 @@ const MAX_DROP_BYTES = 25 * 1024 * 1024;
 const LINE_PREFIXES = { heading: '### ', bullet: '- ', task: '- [ ] ' } as const;
 
 type MarkdownFormat = keyof typeof LINE_PREFIXES | 'bold' | 'italic' | 'code' | 'link';
-
-function formatFileSize(bytes?: number): string {
-  if (!bytes || bytes <= 0) return '0 B';
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
 
 function normaliseUserLinkInput(raw: string): string {
   const trimmed = raw.trim();
@@ -522,6 +516,7 @@ export const NodeDetailsDrawer = forwardRef<NodeDetailsDrawerHandle, NodeDetails
     const handleDeleteLink = (linkId: string) => {
       const nextLinks = links.filter((l) => l.id !== linkId);
       onUpdateNode(canonicalId, { links: nextLinks.length > 0 ? nextLinks : undefined });
+      if (editingLinkId === linkId) resetLinkForm();
     };
 
     const handleCopyLinkUrl = (link: NodeLink) => {

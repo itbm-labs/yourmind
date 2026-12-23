@@ -2,6 +2,7 @@ import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } fro
 import { isTextInput } from '../state/dom';
 import { formatShortLabel, resolveEffectiveRootNode } from '../state/mapHelpers';
 import {
+  cloneNode,
   findNode,
   getInstanceLeafNodeId,
   nodeToMarkdownText,
@@ -10,6 +11,8 @@ import {
   pasteNodesAsChildren,
   pasteSubtreeAsChild,
   resolveCanonicalNodeId,
+  restoreRelationships,
+  snapshotLinkedSources,
   snapshotSubtreeForCopy,
   wouldCreateLinkCycle,
 } from '../state/treeOps';
@@ -102,6 +105,7 @@ export function useNodeClipboard({
         sourceNodeId: canonicalId,
         sourceMapId: doc.id,
         mode: 'copy',
+        linkedSources: snapshotLinkedSources(doc.root, snapshot),
       });
 
       const mdText = nodeToMarkdownText(snapshot, doc.root);
@@ -129,7 +133,11 @@ export function useNodeClipboard({
         return null;
       }
 
-      const snapshot = snapshotSubtreeForCopy(doc.root, instId);
+      // Cutting a linked copy moves the link itself, and not the content that it shows.
+      const target = findNode(doc.root, leafId);
+      const snapshot = target?.linkTo
+        ? cloneNode(target)
+        : snapshotSubtreeForCopy(doc.root, instId);
       if (!snapshot) return null;
       const canonicalId = resolveCanonicalNodeId(doc.root, instId);
       const mdText = nodeToMarkdownText(snapshot, doc.root);
@@ -143,6 +151,10 @@ export function useNodeClipboard({
         sourceMapId: doc.id,
         mode: 'cut',
         cutConsumed: false,
+        linkedSources: snapshotLinkedSources(doc.root, snapshot),
+        relationships: doc.relationships?.filter(
+          (rel) => findNode(snapshot, rel.fromId) ?? findNode(snapshot, rel.toId),
+        ),
       });
 
       lastCopiedPlainTextRef.current = mdText;
@@ -183,10 +195,19 @@ export function useNodeClipboard({
       if (clip && (!sysText || sysText === lastCopiedPlainTextRef.current)) {
         const preserveIds =
           clip.mode === 'cut' && !clip.cutConsumed && clip.sourceMapId === doc.id;
-        const res = pasteSubtreeAsChild(doc.root, parentInstId, clip.node, preserveIds);
+        const res = pasteSubtreeAsChild(doc.root, parentInstId, clip.node, {
+          preserveIds,
+          linkedSources: clip.linkedSources,
+        });
         if (!res.added) return;
 
-        commitDocument(prevHist, { ...doc, root: res.root });
+        const relationships = restoreRelationships(
+          doc.relationships,
+          clip.relationships ?? [],
+          res.root,
+          res.idMap,
+        );
+        commitDocument(prevHist, { ...doc, root: res.root, relationships });
         applySelectedId(res.newInstanceId);
         if (preserveIds) {
           applyClipboard({ ...clip, cutConsumed: true });

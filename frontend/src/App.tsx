@@ -1,3 +1,4 @@
+import { backend } from './api/backend';
 import { desktopHost } from './api/desktopHost';
 import { CommandPalette } from './components/CommandPalette';
 import { EmptyState } from './components/EmptyState';
@@ -71,6 +72,14 @@ export default function App() {
     prepareToOpen();
     setVaultModalOpen(true);
   };
+  const handleOpenAcknowledgements = async () => {
+    prepareToOpen();
+    try {
+      await backend.openAcknowledgements();
+    } catch (err) {
+      toasts.showError(err, 'Unable to open the acknowledgements');
+    }
+  };
 
   useKeyboardShortcuts(editor, {
     onToggleOutline: handleToggleOutline,
@@ -109,8 +118,9 @@ export default function App() {
         obsidianTitle: obsidian.title,
         onToggleSidebar: handleToggleSidebar,
         onToggleOutline: handleToggleOutline,
-        onRenameMapTitle: async (newTitle) =>
-          activeMapPath !== null && handleRenameEntry(activeMapPath, newTitle),
+        onRenameMapTitle: (newTitle) => {
+          if (activeMapPath !== null) void handleRenameEntry(activeMapPath, newTitle);
+        },
         onOpenCommandPalette: handleOpenPalette,
         onCycleColorMode: () => void handleCycleColorMode(),
         onOpenUpdates: handleOpenUpdates,
@@ -233,6 +243,7 @@ export default function App() {
           onOpenShortcuts={editor.panelActions.handleOpenShortcuts}
           onOpenUpdates={handleOpenUpdates}
           onOpenObsidian={handleOpenObsidianModal}
+          onOpenAcknowledgements={() => void handleOpenAcknowledgements()}
         />
       )}
 
@@ -240,7 +251,7 @@ export default function App() {
         <UpdateModal
           status={updateStatus}
           autoCheckUpdates={appState?.autoCheckUpdates ?? true}
-          onCheckNow={() => void updates.handleCheckForUpdates(true)}
+          onCheckNow={() => void updates.handleCheckForUpdates()}
           onDownload={() => void updates.handleDownloadUpdate()}
           onRestart={() => void updates.handleRestartToApplyUpdate()}
           onSkipVersion={(ver) => void updates.handleSkipUpdateVersion(ver)}

@@ -36,7 +36,8 @@ const GROUPS = [
   {
     title: 'Views & canvas',
     items: [
-      { label: 'Undo / Redo', keys: ['Ctrl', 'Z'] },
+      { label: 'Undo', keys: ['Ctrl', 'Z'] },
+      { label: 'Redo', keys: ['Ctrl', 'Shift', 'Z'] },
       { label: 'Command palette (maps, layouts, updates)', keys: ['Ctrl', 'K'] },
       { label: 'Find in current map', keys: ['Ctrl', 'F'] },
       { label: 'Focus selected branch', keys: ['Ctrl', '.'] },
