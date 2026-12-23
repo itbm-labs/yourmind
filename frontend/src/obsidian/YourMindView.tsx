@@ -1,6 +1,6 @@
 import { createRef } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { Notice, TextFileView, type Plugin, type TFile, type WorkspaceLeaf } from 'obsidian';
+import { Notice, Scope, TextFileView, type Plugin, type TFile, type WorkspaceLeaf } from 'obsidian';
 import type { EditorHost } from '../api/editorHost';
 import { createEmptyMindMap, parseAndCheckMindMap } from '../state/normaliseMap';
 import { errorMessage } from '../state/errors';
@@ -12,6 +12,7 @@ import {
 } from '../state/schemaVersion';
 import type { MindMap, VersionCheck } from '../types/mindmap';
 import { type LoadedDocument, ObsidianEditor, type ObsidianEditorHandle } from './ObsidianEditor';
+import { isMapHotkey } from './mapHotkeys';
 import { createObsidianEditorHost } from './obsidianHost';
 
 export const VIEW_TYPE_YOURMIND = 'yourmind-view';
@@ -37,6 +38,9 @@ export class YourMindView extends TextFileView {
     this.host = createObsidianEditorHost(this.app, this.pluginVersion, (mapPath, doc) =>
       this.storeMap(mapPath, doc),
     );
+    // Any result except `undefined` keeps the key from Obsidian's hotkeys, and the map gets it.
+    this.scope = new Scope(this.app.scope);
+    this.scope.register(null, null, (e) => (isMapHotkey(e) ? true : undefined));
   }
 
   getViewType(): string {
@@ -78,7 +82,9 @@ export class YourMindView extends TextFileView {
     this.contentEl.empty();
     this.contentEl.style.padding = '0';
     this.contentEl.style.overflow = 'hidden';
-    this.reactRoot = createRoot(this.contentEl);
+    // Obsidian empties `contentEl` before the view closes. React needs a parent that stays intact, or
+    // it cannot unmount.
+    this.reactRoot = createRoot(this.contentEl.createDiv({ cls: 'yourmind-mount' }));
     this.renderReact();
   }
 

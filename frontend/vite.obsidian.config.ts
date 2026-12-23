@@ -117,7 +117,7 @@ function scopeObsidianCssPlugin(): Plugin {
       // css[i] === '{'
       i++;
       const body = readBlock();
-      if (prelude.startsWith('@media') || prelude.startsWith('@supports') || prelude.startsWith('@layer')) {
+      if (/^@(media|supports|layer|container)\b/.test(prelude)) {
         out += `${prelude}{${transformCss(body)}}`;
       } else if (prelude.startsWith('@')) {
         // Keep @keyframes, @font-face, etc. verbatim

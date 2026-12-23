@@ -461,7 +461,7 @@ export function MindMapEditor({
             onExported={showToast}
           />
         )}
-        {shortcutsOpen && <ShortcutsModal onClose={() => setShortcutsOpen(false)} />}
+        {shortcutsOpen && <ShortcutsModal mode={host.mode} onClose={() => setShortcutsOpen(false)} />}
         {children}
         {toast && <div className="toast">{toast}</div>}
       </div>
