@@ -157,10 +157,11 @@ describe('cut and paste', () => {
 describe('pasting links into another map', () => {
   const link = (id: string, linkTo: string) => node(id, [], { text: linkTo, linkTo });
   const other = node('root');
-  const paste = (source: MindNode, id: string) => {
+  const paste = (source: MindNode, id: string, target = other) => {
     const branch = snapshotSubtreeForCopy(source, id)!;
     const linkedSources = snapshotLinkedSources(source, branch);
-    return pasteSubtreeAsChild(other, 'root', branch, { linkedSources }).root.children![0];
+    const res = pasteSubtreeAsChild(target, 'root', branch, { linkedSources, sameMap: false });
+    return findNode(res.root, res.newNodeId)!;
   };
   const ids = (n: MindNode): string[] => [n.id, ...(n.children ?? []).flatMap(ids)];
 
@@ -190,6 +191,22 @@ describe('pasting links into another map', () => {
       ],
     ]);
     expect(new Set(ids(pasted)).size).toBe(ids(pasted).length);
+  });
+
+  it('does not link to an unrelated node that has the same ID', () => {
+    const source = node('root', [node('s', [node('kid')]), node('a', [link('l', 's')])]);
+    // A duplicate of the map keeps the node IDs, and its content can then change.
+    const copy = node('root', [node('s', [node('new kid')], { text: 'edited' }), node('a')]);
+    const [pasted] = paste(source, 'a', copy).children!;
+    expect(pasted.linkTo).toBeUndefined();
+    expect(shape(pasted)).toEqual(['s', [['kid', []]]]);
+    // Pasting under the node with the same ID must not remove the content as a circular link.
+    const branch = snapshotSubtreeForCopy(source, 'a')!;
+    const res = pasteSubtreeAsChild(copy, 's', branch, {
+      linkedSources: snapshotLinkedSources(source, branch),
+      sameMap: false,
+    });
+    expect(shape(findNode(res.root, res.newNodeId)!)).toEqual(['a', [['s', [['kid', []]]]]]);
   });
 
   it('keeps a link whose source is in the map', () => {

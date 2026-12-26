@@ -1,8 +1,11 @@
 import {
   composeChildInstanceId,
   findNode,
+  findParent,
+  getInstanceLeafNodeId,
   getInstanceParentPrefix,
   getInstanceSegments,
+  isDescendant,
   isMirroredInstanceId,
   resolveCanonicalNode,
 } from './treeOps';
@@ -36,6 +39,25 @@ export function composeSiblingInstanceId(instanceId: string, siblingId: string):
   return isMirroredInstanceId(instanceId)
     ? composeChildInstanceId(getInstanceParentPrefix(instanceId), siblingId, true)
     : siblingId;
+}
+
+/** Whether `instanceId` is somewhere below `node`, so that collapsing `node` hides it. */
+export function isInstanceBelow(node: MindNode, instanceId: string): boolean {
+  // The first segment is a node in the tree. The rest is the path through linked copies.
+  const segments = getInstanceSegments(instanceId);
+  return (
+    segments.slice(0, -1).includes(node.id) ||
+    (segments[0] !== node.id && isDescendant(node, segments[0]))
+  );
+}
+
+/** Instance ID that `instanceId`, inside a linked copy, has once it moves into the sibling before it. */
+export function composeIndentedInstanceId(root: MindNode, instanceId: string): string | null {
+  const leafId = getInstanceLeafNodeId(instanceId);
+  const found = findParent(root, leafId);
+  const sibling = found?.parent.children?.[found.index - 1];
+  if (!sibling) return null;
+  return composeChildInstanceId(composeSiblingInstanceId(instanceId, sibling.id), leafId, true);
 }
 
 export function settingsPatchHasChanges(

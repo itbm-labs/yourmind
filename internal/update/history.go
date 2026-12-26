@@ -32,6 +32,7 @@ type apiRelease struct {
 	Body        string    `json:"body"`
 	HTMLURL     string    `json:"html_url"`
 	Draft       bool      `json:"draft"`
+	Prerelease  bool      `json:"prerelease"`
 	PublishedAt time.Time `json:"published_at"`
 }
 
@@ -42,8 +43,8 @@ type releaseHistory struct {
 	repository string
 }
 
-// since returns every release after current, up to and including latest, newest
-// first. When GitHub cannot return the full list, the result still contains
+// since returns every stable release after current, up to and including latest,
+// newest first. When GitHub cannot return the full list, the result still contains
 // what was found, always including latest, and the error says what went wrong.
 func (h *releaseHistory) since(ctx context.Context, current string, latest *updater.Release) ([]model.ReleaseNote, error) {
 	ctx, cancel := context.WithTimeout(ctx, historyTimeout)
@@ -56,7 +57,7 @@ func (h *releaseHistory) since(ctx context.Context, current string, latest *upda
 	seen := map[string]bool{to: true}
 	for _, rel := range listed {
 		tag := semverTag(rel.TagName)
-		if rel.Draft || seen[tag] || !semver.IsValid(tag) ||
+		if rel.Draft || rel.Prerelease || seen[tag] || !semver.IsValid(tag) ||
 			semver.Compare(tag, from) <= 0 || semver.Compare(tag, to) >= 0 {
 			continue
 		}

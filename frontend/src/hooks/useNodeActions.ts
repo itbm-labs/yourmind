@@ -1,6 +1,8 @@
 import { useCallback } from 'react';
 import {
+  composeIndentedInstanceId,
   composeSiblingInstanceId,
+  isInstanceBelow,
   isInstanceValidInRoot,
   resolveEffectiveRootNode,
 } from '../state/mapHelpers';
@@ -16,9 +18,7 @@ import {
   getInstanceSegments,
   getLinkedPeerIds,
   indentNode,
-  isDescendant,
   isMirroredInstanceId,
-  LINK_INSTANCE_SEP,
   outdentNode,
   pruneRelationships,
   reorderSibling,
@@ -233,10 +233,7 @@ export function useNodeActions({
       const toggled = findNode(nextDoc.root, leafId);
       const curSel = selectedIdRef.current;
       if (toggled?.collapsed && curSel !== nodeId) {
-        const hiddenMirroredDescendant = curSel.startsWith(`${nodeId}${LINK_INSTANCE_SEP}`);
-        const hiddenDirectDescendant =
-          !isMirroredInstanceId(curSel) && isDescendant(toggled, curSel);
-        if (hiddenMirroredDescendant || hiddenDirectDescendant) {
+        if (isInstanceBelow(toggled, curSel)) {
           const effRoot = resolveEffectiveRootNode(nextDoc, focusNodeIdRef.current);
           if (isInstanceValidInRoot(nextDoc.root, nodeId, effRoot)) {
             applySelectedId(nodeId);
@@ -307,21 +304,13 @@ export function useNodeActions({
     (instanceId: string) => {
       const target = resolveMovableNode(instanceId);
       if (!target) return;
-      const { leafId } = target;
+      const prevRoot = historyRef.current?.present.root;
       const changed = commitRootMutation((root, doc) =>
-        indentNode(root, leafId, doc.settings.layout),
+        indentNode(root, target.leafId, doc.settings.layout),
       );
-      if (!changed || !isMirroredInstanceId(instanceId)) return;
-      const nextDoc = historyRef.current?.present;
-      const newParent = nextDoc ? findParent(nextDoc.root, leafId)?.parent : null;
-      if (newParent) {
-        const parentId = composeChildInstanceId(
-          getInstanceParentPrefix(instanceId),
-          newParent.id,
-          true,
-        );
-        applySelectedId(composeChildInstanceId(parentId, leafId, true));
-      }
+      if (!changed || !prevRoot || !isMirroredInstanceId(instanceId)) return;
+      const nextId = composeIndentedInstanceId(prevRoot, instanceId);
+      if (nextId) applySelectedId(nextId);
     },
     [applySelectedId, commitRootMutation, historyRef, resolveMovableNode],
   );
