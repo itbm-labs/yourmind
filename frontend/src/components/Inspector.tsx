@@ -137,11 +137,7 @@ const LINES: Array<{ id: LineStyle; label: string }> = [
   { id: 'straight', label: 'Straight' },
 ];
 
-const DIRECTIONS: Array<{ id: RelationshipDirection; label: string }> = [
-  { id: 'forward', label: '→' },
-  { id: 'both', label: '↔' },
-  { id: 'none', label: '—' },
-];
+const DIRECTIONS: RelationshipDirection[] = ['forward', 'both', 'none'];
 
 const FONTS: Array<{ id: FontFamily; label: string }> = [
   { id: 'inter', label: 'Inter' },
@@ -384,20 +380,17 @@ export const Inspector: React.FC<InspectorProps> = ({
               <span className="section-label">Arrowhead</span>
               <div className="segmented">
                 {DIRECTIONS.map((d) => {
-                  const activeDir =
-                    selectedRelationship.direction === 'backward'
-                      ? 'forward'
-                      : selectedRelationship.direction ?? 'forward';
+                  const current = selectedRelationship.direction ?? 'forward';
+                  // The one-way button shows, and keeps, the way that the arrow already points.
+                  const direction = d === 'forward' && current === 'backward' ? current : d;
                   return (
                     <button
-                      key={d.id}
+                      key={d}
                       type="button"
-                      className={`segmented-btn ${activeDir === d.id ? 'active' : ''}`}
-                      onClick={() =>
-                        onUpdateRelationship(selectedRelationship.id, { direction: d.id })
-                      }
+                      className={`segmented-btn ${current === direction ? 'active' : ''}`}
+                      onClick={() => onUpdateRelationship(selectedRelationship.id, { direction })}
                     >
-                      {d.label}
+                      {relationshipArrow(direction)}
                     </button>
                   );
                 })}

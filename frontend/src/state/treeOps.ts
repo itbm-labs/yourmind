@@ -546,13 +546,16 @@ export function snapshotLinkedSources(root: MindNode, subtree: MindNode): Map<st
 /**
  * Gives the links in `subtree` that would have no target in `root` their own content. The first link
  * to each missing node takes over its content from `sources`, and later ones link to the first.
+ * If `subtree` is from another map, every link that points outside it counts as missing.
  */
 function adoptMissingSources(
   subtree: MindNode,
   root: MindNode,
   sources: Map<string, MindNode>,
+  sameMap: boolean,
 ): MindNode {
-  const existing = buildNodeIndex(root);
+  // Copies of a map share node IDs, so an ID that matches in another map can be unrelated content.
+  const existing = sameMap ? buildNodeIndex(root) : new Map<string, MindNode>();
   const present = new Set(buildNodeIndex(subtree).keys());
   const adoptedBy = new Map<string, string>();
 
@@ -1135,7 +1138,7 @@ export function pasteSubtreeAsChild(
   root: MindNode,
   parentInstanceId: string,
   subtree: MindNode,
-  { preserveIds = false, linkedSources = new Map<string, MindNode>() } = {},
+  { preserveIds = false, sameMap = true, linkedSources = new Map<string, MindNode>() } = {},
 ): {
   root: MindNode;
   newNodeId: string;
@@ -1145,7 +1148,7 @@ export function pasteSubtreeAsChild(
   idMap: Map<string, string>;
 } {
   const existingIndex = buildNodeIndex(root);
-  const complete = adoptMissingSources(subtree, root, linkedSources);
+  const complete = adoptMissingSources(subtree, root, linkedSources, sameMap);
   const ids = [...buildNodeIndex(complete).keys()];
   const { node: cloned, idMap } =
     preserveIds && !ids.some((id) => existingIndex.has(id))

@@ -129,14 +129,14 @@ function getCollapseBadgePosition(
   return { right: -11, top: '50%', transform: 'translateY(-50%)' };
 }
 
-/** Elements on the canvas that handle their own clicks instead of panning it. */
-/** Save, export, palette, and find work while a label is open, so its editor leaves them to App. */
+/** These shortcuts work while a label is open, so its editor leaves them to App. */
 function isAppShortcut(e: React.KeyboardEvent): boolean {
-  return (
-    (e.metaKey || e.ctrlKey) && !e.altKey && ['s', 'e', 'k', 'f'].includes(e.key.toLowerCase())
-  );
+  if (!(e.metaKey || e.ctrlKey) || e.altKey) return false;
+  const key = e.key.toLowerCase();
+  return ['s', 'e', 'k', 'f'].includes(key) || (key === 'o' && e.shiftKey);
 }
 
+/** Elements on the canvas that handle their own clicks instead of panning it. */
 const CANVAS_ITEMS =
   '.mind-node, .focus-pill, .find-pill, .connect-pill, .rel-hit-target, .rel-label-pill, .rel-label-input-wrap, .portal-chip, .node-connect-handle';
 

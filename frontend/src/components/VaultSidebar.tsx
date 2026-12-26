@@ -150,11 +150,15 @@ export const VaultSidebar: React.FC<VaultSidebarProps> = ({
   const createSubmittedRef = useRef(false);
   const renameSubmittedRef = useRef(false);
 
-  // Open every folder when the tree first loads, and always show the active map. App gives
+  // Open every folder when the tree first loads, and show each map when it opens. App gives
   // each vault its own instance of this component, so this state starts fresh per vault.
   const hasAutoExpandedRef = useRef(false);
+  const revealedMapRef = useRef<string | null>(null);
   useEffect(() => {
-    const toOpen = activeMapPath ? folderChain(activeMapPath).slice(0, -1) : [];
+    // A refresh of the tree must not open a folder that the user closed.
+    const isNewMap = activeMapPath !== revealedMapRef.current;
+    revealedMapRef.current = activeMapPath;
+    const toOpen = isNewMap && activeMapPath ? folderChain(activeMapPath).slice(0, -1) : [];
     if (!hasAutoExpandedRef.current && tree.length > 0) {
       hasAutoExpandedRef.current = true;
       toOpen.push(...collectFolderPaths(tree));

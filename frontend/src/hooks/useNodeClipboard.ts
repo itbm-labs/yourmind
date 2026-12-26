@@ -186,10 +186,11 @@ export function useNodeClipboard({
       const clip = clipboardRef.current;
 
       if (clip && (!sysText || sysText === lastCopiedPlainTextRef.current)) {
-        const preserveIds =
-          clip.mode === 'cut' && !clip.cutConsumed && clip.sourceMapId === doc.id;
+        const sameMap = clip.sourceMapId === doc.id;
+        const preserveIds = clip.mode === 'cut' && !clip.cutConsumed && sameMap;
         const res = pasteSubtreeAsChild(doc.root, parentInstId, clip.node, {
           preserveIds,
+          sameMap,
           linkedSources: clip.linkedSources,
         });
         if (!res.added) return;

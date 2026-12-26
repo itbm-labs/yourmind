@@ -28,7 +28,12 @@ package-dmg:
 	wails3 task darwin:package:universal
 	./scripts/package-dmg.sh
 
-test:
+# The Go tests read the npm packages' licences, so install the packages first.
+frontend/node_modules: frontend/package-lock.json
+	cd frontend && npm ci
+	@touch $@
+
+test: frontend/node_modules
 	go test -v -race -tags purego ./...
 	go vet -tags purego ./...
 	cd frontend && npm run lint && npx tsc -b && npm test

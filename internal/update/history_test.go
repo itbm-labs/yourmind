@@ -79,9 +79,11 @@ func versions(notes []model.ReleaseNote) string {
 func TestCheckListsEveryReleaseAfterInstalledVersion(t *testing.T) {
 	draft := testRelease("v0.9.5")
 	draft["draft"] = true
+	prerelease := testRelease("v0.10.0-rc.1")
+	prerelease["prerelease"] = true
 	// GitHub's order is by date, so a late patch to an old line can come first.
 	st := checkWithReleases(t, "0.2.0", "v0.10.0", []map[string]any{
-		testRelease("v0.2.1"), testRelease("v0.11.0-beta.1"), testRelease("v0.10.0"), draft,
+		testRelease("v0.2.1"), testRelease("v0.11.0-beta.1"), testRelease("v0.10.0"), prerelease, draft,
 		testRelease("v0.9.0"), testRelease("nightly"), testRelease("v0.2.0"), testRelease("v0.1.0"),
 	})
 	if got, want := versions(st.Releases), "0.10.0 0.9.0 0.2.1"; got != want {
